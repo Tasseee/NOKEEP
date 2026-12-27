@@ -372,7 +372,8 @@ public class NokeppClient implements ClientModInitializer {
     }
 
     private void renderSelfChams(DrawContext ctx) {
-        if (mc.options.getCameraType().isFirstPerson()) {
+        boolean firstPerson = mc.gameRenderer.getCamera().getCameraPos().squaredDistanceTo(mc.player.getEyePos()) < 0.01;
+        if (firstPerson) {
             if (config.visuals.handChams) {
                 int w = mc.getWindow().getScaledWidth(), h = mc.getWindow().getScaledHeight();
                 int x = (int) (w * 0.72), y = (int) (h * 0.62);
@@ -385,7 +386,7 @@ public class NokeppClient implements ClientModInitializer {
             }
             return;
         }
-        Vec3d pos = mc.player.getLerpedPos(mc.getTickDelta());
+        Vec3d pos = mc.player.getLerpedPos(1.0f);
         projectBox(ctx, new Vec3d(pos.x - 0.3, pos.y, pos.z - 0.3),
                 0.6, mc.player.getHeight(), 0.6, config.themeColor(), false);
     }
@@ -404,7 +405,7 @@ public class NokeppClient implements ClientModInitializer {
                 if (rank != null) tag = "§6" + rank.toUpperCase(Locale.ROOT);
             }
             if (tag.isEmpty()) continue;
-            Vec3d pos = projectToScreen(player.getLerpedPos(mc.getTickDelta()).add(0, player.getHeight() + 0.35, 0));
+            Vec3d pos = projectToScreen(player.getLerpedPos(1.0f).add(0, player.getHeight() + 0.35, 0));
             if (!Double.isFinite(pos.x) || !Double.isFinite(pos.y)) continue;
             int x = (int) pos.x;
             int y = (int) pos.y - 10;
@@ -429,7 +430,7 @@ public class NokeppClient implements ClientModInitializer {
                     double angle = i * (Math.PI * 2.0 / 18.0);
                     double vx = Math.cos(angle) * 0.08;
                     double vz = Math.sin(angle) * 0.08;
-                    mc.world.addParticle(ParticleTypes.END_ROD,
+                    mc.world.addParticle(ParticleTypes.END_ROD, true, true,
                             player.getX(), player.getY() + 0.9, player.getZ(), vx, 0.07, vz);
                 }
                 mc.world.playSound(mc.player, player.getX(), player.getY(), player.getZ(),
