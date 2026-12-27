@@ -20,6 +20,7 @@
  */
 package de.nokepp.client;
 
+import de.nokepp.client.render.*;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import net.fabricmc.api.ClientModInitializer;
@@ -66,13 +67,15 @@ public class NokeppClient implements ClientModInitializer {
     public AntiVanish antiVanish = new AntiVanish();
     public StaffList staffList = new StaffList();
     public ClickGui gui;
+    public final EffectsRenderer effects = new EffectsRenderer();
+    public ItemEsp itemEsp;
+    public FxModule fxModule;
     public KeyBinding menuKey, freecamKey, slowSwingKey, freeLookKey, staffKey;
     public KeyBinding hudEditorKey, waypointAddKey, waypointRemoveKey;
     public boolean freecam = false, slowSwing = false, freeLook = false;
     // 3D-Shrink: Blockposition -> Start-Tick des Schrumpfens
     public final Map<BlockPos, Long> shrink = new HashMap<>();
     private BlockPos lastTargetedBlock = null;
-    private final Map<UUID, Integer> lastHealth = new HashMap<>();
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
     private final File configFile = new File("config", "nokepp.json");
     private int autoSaveTimer = 0;
@@ -84,6 +87,15 @@ public class NokeppClient implements ClientModInitializer {
         modules.add(new PlayerEsp());
         modules.add(new EntityEsp());
         modules.add(new BlockEsp());
+        modules.add(itemEsp = new ItemEsp());
+        modules.add(fxModule = new FxModule());
+        net.fabricmc.fabric.api.event.player.AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+            if (world.isClient() && player == mc.player) {
+                if (fxModule.enabled) effects.attack(entity);
+                onHit();
+            }
+            return net.minecraft.util.ActionResult.PASS;
+        });
         KeyBinding.Category category = KeyBinding.Category.create(Identifier.of("nokepp", "general"));
         modules.add(susChunk);
         modules.add(antiVanish);
@@ -116,7 +128,7 @@ public class NokeppClient implements ClientModInitializer {
             susChunk.tick();
             antiVanish.tick();
             staffList.tick();
-            tickKillEffects();
+            effects.tick();
             // Abbau-Erkennung: zuletzt anvisierter Block wird entfernt -> 3D-Shrink starten.
             if (mc.player != null && mc.world != null) {
                 BlockPos currentTarget = mc.crosshairTarget instanceof BlockHitResult hit
@@ -141,88 +153,57 @@ public class NokeppClient implements ClientModInitializer {
     private void render(DrawContext ctx, RenderTickCounter tickCounter) {
         if (mc.player == null || mc.world == null) return;
         int tick = (int) (mc.world.getTime() & 0x7FFFFFFF);
+        ProjectionUtils.begin(mc);
+        int accent = config.themeColor();
+
+        if (config.visuals.screenVignette) HudOverlayRenderer.vignette(ctx, accent, 38, 14);
+        if (config.visuals.blockOverlay) renderBlockSelection(ctx);
+        if (config.visuals.shrink3d) renderShrink(ctx);
+        if (config.visuals.selfChams || config.visuals.handChams) renderSelfChams(ctx);
+
         for (Module m : modules) if (m.enabled && m.hud && m != staffList) m.render(ctx, tick);
-        // Staff HUD bleibt über die separate Sichtbarkeits-Taste steuerbar.
+        if (config.visuals.nametagTags) renderNametagTags(ctx);
         staffList.render(ctx, tick);
         if (config.hud.keystrokes) renderKeystrokes(ctx);
         if (config.hud.armor) renderArmorHud(ctx);
         if (config.hud.cooldown) renderCooldownHud(ctx);
         if (config.hud.waypoints) renderWaypoints(ctx);
-        // HUD: Client-Name + aktive Module
-        int y = 4;
-        ctx.drawTextWithShadow(mc.textRenderer,"§f§l" + NAME + " §7v1.3", 4, y, 0xFFFFFF); y += 12;
-        for (Module m : modules) if (m.enabled) {
-            ctx.drawTextWithShadow(mc.textRenderer," §8» §f" + m.name, 4, y, 0xFFFFFF); y += 11;
-        }
-        // Status: aktive Visuels
-        List<String> vis = new ArrayList<>();
-        if (freecam) vis.add("Freecam");
-        if (slowSwing) vis.add("SlowSwing");
-        if (freeLook) vis.add("FreeLook");
-        if (config.visuals.glow) vis.add("Glow");
-        if (config.visuals.smoothTracers) vis.add("SmoothTracers");
-        if (config.visuals.outline) vis.add("Outline");
-        if (config.visuals.killEffects) vis.add("KillFX");
-        if (config.visuals.blockOverlay) vis.add("BlockFocus");
-        if (!vis.isEmpty()) {
-            ctx.drawTextWithShadow(mc.textRenderer,"§7" + String.join(" §8| §7", vis), 4, y, 0xFFFFFF);
-        }
-        // Animiertes Watermark: Oben mittig, Farbverlauf wandert
-        if (config.visuals.watermark) {
-            String text = NAME + " v1.3";
-            int w = mc.textRenderer.getWidth(text);
-            int wx = (mc.getWindow().getScaledWidth() - w) / 2, wy = 4;
-            int base = config.themeColor();
-            float t = (float)(Math.sin(tick * 0.06) + 1) / 2;
-            int col = blend(base, 0xFFFFFFFF, t * 0.6f);
-            ctx.fill(wx - 4, wy - 2, wx + w + 4, wy + 11, 0x60000000);
-            ctx.drawTextWithShadow(mc.textRenderer,text, wx, wy, col);
-        }
-        // Eigener animierter Crosshair: pulsierende Arme + Theme-Akzent
-        if (config.visuals.crosshair) {
-            int cx = mc.getWindow().getScaledWidth() / 2, cy = mc.getWindow().getScaledHeight() / 2;
-            float pulse = (float)(Math.sin(tick * 0.15) + 1) / 2;
-            int gap = 3 + (int)(pulse * 2);
-            int col = config.themeColor();
-            ctx.fill(cx - gap - 4, cy, cx - gap, cy + 1, col);
-            ctx.fill(cx + gap, cy, cx + gap + 4, cy + 1, col);
-            ctx.fill(cx, cy - gap - 4, cx + 1, cy - gap, col);
-            ctx.fill(cx, cy + gap, cx + 1, cy + gap + 4, col);
-            ctx.fill(cx, cy, cx + 1, cy + 1, col);
-        }
-        // Shrink-Indikator in Bildschirmkoordinaten (HUD-Matrix ist 2D).
-        if (config.visuals.shrink3d && mc.world != null) {
-            Iterator<Map.Entry<BlockPos, Long>> it = shrink.entrySet().iterator();
-            while (it.hasNext()) {
-                Map.Entry<BlockPos, Long> entry = it.next();
-                long age = mc.world.getTime() - entry.getValue();
-                if (age > config.visuals.shrinkTicks) { it.remove(); continue; }
-                float progress = age / (float) Math.max(1, config.visuals.shrinkTicks);
-                double size = Math.max(0.02, 1.0 - progress);
-                Vec3d center = entry.getKey().toCenterPos();
-                Vec3d origin = center.add(-size * 0.5, -size * 0.5, -size * 0.5);
-                int alpha = Math.max(0, Math.min(190, Math.round(190 * (1.0f - progress))));
-                int color = (config.themeColor() & 0x00FFFFFF) | (alpha << 24);
-                projectBox(ctx, origin, size, size, size, color, true);
-            }
-        }
-        // Hit-Shake: kurzer Puls-Rand beim Treffer
-        if (config.visuals.screenVignette) renderVignette(ctx);
-        if (config.visuals.blockOverlay) renderBlockSelection(ctx, tick);
-        if (config.visuals.selfChams) renderSelfChams(ctx);
-        if (config.visuals.nametagTags) renderNametagTags(ctx);
+        renderModuleList(ctx);
+        if (config.visuals.watermark) HudOverlayRenderer.watermark(ctx, NAME + " v1.3", accent);
+        if (config.visuals.crosshair) HudOverlayRenderer.crosshair(ctx, accent);
         if (config.visuals.hitShake && hitPulse > 0) {
-            int a = (int)(hitPulse * 90);
-            int col = (a << 24) | 0xFF2222;
-            int screenWidth = mc.getWindow().getScaledWidth();
-            int screenHeight = mc.getWindow().getScaledHeight();
-            ctx.fill(0, 0, screenWidth, 3, col); ctx.fill(0, screenHeight - 3, screenWidth, screenHeight, col);
-            ctx.fill(0, 0, 3, screenHeight, col); ctx.fill(screenWidth - 3, 0, screenWidth, screenHeight, col);
+            HudOverlayRenderer.vignette(ctx, 0xFFFF2222, hitPulse * 14, 22);
             hitPulse--;
         }
     }
+
+    private void renderModuleList(DrawContext ctx) {
+        List<String> rows = new ArrayList<>();
+        for (Module m : modules) if (m.enabled) rows.add(m.name);
+        if (freecam) rows.add("Freecam");
+        if (slowSwing) rows.add("Slow Swing");
+        if (freeLook) rows.add("Free Look");
+        rows.sort(Comparator.comparingInt((String row) -> mc.textRenderer.getWidth(row)).reversed());
+        int y = 4;
+        RenderUtils.panel(ctx, 4, y, mc.textRenderer.getWidth("§l" + NAME) + 14, 14, config.themeColor());
+        ctx.drawTextWithShadow(mc.textRenderer, "§l" + NAME, 11, y + 3, 0xFFFFFFFF);
+        y += 17;
+        for (String row : rows) {
+            RenderUtils.panel(ctx, 4, y, mc.textRenderer.getWidth(row) + 12, 12, config.themeColor());
+            ctx.drawTextWithShadow(mc.textRenderer, row, 10, y + 2, 0xFFE5E7EB);
+            y += 13;
+        }
+    }
+
+    private final Map<String, Float> keyFade = new HashMap<>();
+
     private void drawHudKey(DrawContext ctx, String label, int x, int y, int w, boolean pressed) {
-        ctx.fill(x, y, x + w, y + 16, pressed ? config.themeColor() : 0xB0101018);
+        float f = keyFade.getOrDefault(label, 0f);
+        float step = Math.min(1f, mc.getRenderTickCounter().getDynamicDeltaTicks() * 0.6f);
+        f += ((pressed ? 1f : 0f) - f) * step;
+        keyFade.put(label, f);
+        RenderUtils.round(ctx, x, y, x + w, y + 16,
+                RenderUtils.mix(0xB80E0F16, config.themeColor(), f));
         int tx = x + (w - mc.textRenderer.getWidth(label)) / 2;
         ctx.drawTextWithShadow(mc.textRenderer, label, tx, y + 4, 0xFFFFFFFF);
     }
@@ -238,34 +219,31 @@ public class NokeppClient implements ClientModInitializer {
 
     private void renderArmorHud(DrawContext ctx) {
         int x = config.hud.armorX, y = config.hud.armorY;
-        ctx.fill(x, y, x + 108, y + 28, 0x90101018);
-        EquipmentSlot[] armorSlots = {
-                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
-        };
+        RenderUtils.panel(ctx, x, y, 108, 28, config.themeColor());
+        EquipmentSlot[] armorSlots = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
         for (int slot = 0; slot < armorSlots.length; slot++) {
             var stack = mc.player.getEquippedStack(armorSlots[slot]);
-            int sx = x + 4 + slot * 25;
+            int sx = x + 6 + slot * 25;
             if (!stack.isEmpty()) {
-                ctx.drawItem(stack, sx, y + 2);
+                ctx.drawItem(stack, sx, y + 3);
                 if (stack.isDamageable()) {
                     float durability = 1.0f - stack.getDamage() / (float) Math.max(1, stack.getMaxDamage());
-                    int bar = Math.max(0, Math.min(18, Math.round(18 * durability)));
-                    ctx.fill(sx, y + 22, sx + 18, y + 24, 0xFF333333);
-                    ctx.fill(sx, y + 22, sx + bar, y + 24, durability > 0.25f ? 0xFF22C55E : 0xFFEF4444);
+                    int bar = Math.max(0, Math.min(16, Math.round(16 * durability)));
+                    ctx.fill(sx, y + 22, sx + 16, y + 24, 0x60000000);
+                    ctx.fill(sx, y + 22, sx + bar, y + 24,
+                            durability > 0.25f ? 0xFF22C55E : 0xFFEF4444);
                 }
-            } else {
-                ctx.fill(sx + 7, y + 10, sx + 11, y + 14, 0xFF555555);
-            }
+            } else RenderUtils.round(ctx, sx + 5, y + 8, sx + 11, y + 14, 0x40FFFFFF);
         }
     }
 
     private void renderCooldownHud(DrawContext ctx) {
         int x = config.hud.cooldownX, y = config.hud.cooldownY;
-        float progress = Math.max(0.0f, Math.min(1.0f, mc.player.getAttackCooldownProgress(0.0f)));
-        ctx.fill(x, y, x + 98, y + 23, 0x90101018);
-        ctx.drawTextWithShadow(mc.textRenderer, "Attack " + Math.round(progress * 100) + "%", x + 4, y + 3, 0xFFFFFFFF);
-        ctx.fill(x + 4, y + 14, x + 94, y + 19, 0xFF303038);
-        ctx.fill(x + 4, y + 14, x + 4 + Math.round(90 * progress), y + 19,
+        float progress = Math.max(0f, Math.min(1f, mc.player.getAttackCooldownProgress(0f)));
+        RenderUtils.panel(ctx, x, y, 98, 23, config.themeColor());
+        ctx.drawTextWithShadow(mc.textRenderer, "Attack " + Math.round(progress * 100) + "%", x + 6, y + 4, 0xFFFFFFFF);
+        ctx.fill(x + 6, y + 16, x + 92, y + 19, 0x40FFFFFF);
+        ctx.fill(x + 6, y + 16, x + 6 + Math.round(86 * progress), y + 19,
                 progress >= 0.99f ? 0xFF22C55E : config.themeColor());
     }
 
@@ -301,110 +279,56 @@ public class NokeppClient implements ClientModInitializer {
         for (Config.Waypoint waypoint : config.waypoints) {
             if (waypoint == null || !dimension.equals(waypoint.dimension)) continue;
             Vec3d worldPos = new Vec3d(waypoint.x + 0.5, waypoint.y + 0.5, waypoint.z + 0.5);
-            Vec3d screen = projectToScreen(worldPos);
-            if (!Double.isFinite(screen.x) || !Double.isFinite(screen.y)
-                    || screen.z < -1.0 || screen.z > 1.0) continue;
+            float[] screen = ProjectionUtils.point(worldPos);
+            if (screen == null) continue;
             double distance = mc.player.getEntityPos().distanceTo(worldPos);
-            String text = waypoint.name + " §7" + Math.round(distance) + "m";
-            int sx = (int) screen.x, sy = (int) screen.y;
-            ctx.fill(sx - 3, sy - 3, sx + 4, sy + 4, config.themeColor());
-            ctx.drawTextWithShadow(mc.textRenderer, text, sx + 6, sy - 4, 0xFFFFFFFF);
+            WorldOverlayRenderer.pill(ctx, waypoint.name + " §7" + Math.round(distance) + "m",
+                    screen[0], screen[1] - 6, config.themeColor());
+            RenderUtils.round(ctx, (int) screen[0] - 3, (int) screen[1] - 3,
+                    (int) screen[0] + 3, (int) screen[1] + 3, config.themeColor());
         }
     }
 
-    private void drawScreenLine(DrawContext ctx, int x1, int y1, int x2, int y2, int color) {
-        long rawDx = (long) x2 - x1, rawDy = (long) y2 - y1;
-        if (Math.abs(rawDx) > 8192 || Math.abs(rawDy) > 8192) return;
-        int dx = (int) Math.abs(rawDx), sx = x1 < x2 ? 1 : -1;
-        int dy = -(int) Math.abs(rawDy), sy = y1 < y2 ? 1 : -1;
-        int err = dx + dy;
-        int thickness = Math.max(1, Math.min(4, config.esp.lineWidth));
-        int offset = (thickness - 1) / 2;
-        int guard = 0;
-        while (guard++ < 8193) {
-            ctx.fill(x1 - offset, y1 - offset, x1 - offset + thickness, y1 - offset + thickness, color);
-            if (x1 == x2 && y1 == y2) break;
-            int e2 = 2 * err;
-            if (e2 >= dy) { err += dy; x1 += sx; }
-            if (e2 <= dx) { err += dx; y1 += sy; }
-        }
-    }
-
-    private boolean projectBox(DrawContext ctx, Vec3d origin, double w, double h, double d,
-                               int color, boolean cornersOnly) {
-        Vec3d[] points = new Vec3d[8];
-        int i = 0;
-        for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) for (int dz = 0; dz <= 1; dz++) {
-            points[i++] = projectToScreen(origin.add(dx * w, dy * h, dz * d));
-        }
-        int[][] edges = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
-        for (int[] edge : edges) {
-            Vec3d a = points[edge[0]], b = points[edge[1]];
-            if (!Double.isFinite(a.x) || !Double.isFinite(a.y) || !Double.isFinite(b.x) || !Double.isFinite(b.y)) continue;
-            if (cornersOnly) {
-                int dx = (int) b.x - (int) a.x, dy = (int) b.y - (int) a.y;
-                int length = Math.max(1, Math.max(Math.abs(dx), Math.abs(dy)));
-                int cut = Math.min(5, length);
-                drawScreenLine(ctx, (int) a.x, (int) a.y,
-                        (int) a.x + dx * cut / length, (int) a.y + dy * cut / length, color);
-                drawScreenLine(ctx, (int) b.x, (int) b.y,
-                        (int) b.x - dx * cut / length, (int) b.y - dy * cut / length, color);
-            } else {
-                drawScreenLine(ctx, (int) a.x, (int) a.y, (int) b.x, (int) b.y, color);
-            }
-        }
-        return true;
-    }
-
-    private void renderVignette(DrawContext ctx) {
-        int w = mc.getWindow().getScaledWidth(), h = mc.getWindow().getScaledHeight();
-        int rgb = config.themeColor() & 0x00FFFFFF;
-        int[] alphas = {10, 16, 23, 31};
-        for (int i = 0; i < alphas.length; i++) {
-            int inset = i * 2;
-            int col = (alphas[i] << 24) | rgb;
-            ctx.fill(inset, inset, w - inset, inset + 1, col);
-            ctx.fill(inset, h - inset - 1, w - inset, h - inset, col);
-            ctx.fill(inset, inset, inset + 1, h - inset, col);
-            ctx.fill(w - inset - 1, inset, w - inset, h - inset, col);
-        }
-    }
-
-    private void renderBlockSelection(DrawContext ctx, int tick) {
-        if (!(mc.crosshairTarget instanceof BlockHitResult hit)) return;
+    private void renderBlockSelection(DrawContext ctx) {
+        if (!(mc.crosshairTarget instanceof BlockHitResult hit)
+                || hit.getType() != net.minecraft.util.hit.HitResult.Type.BLOCK) return;
         BlockPos pos = hit.getBlockPos();
-        float pulse = (float) (0.5 + 0.5 * Math.sin(tick * 0.16));
-        int alpha = 150 + Math.round(pulse * 90);
-        int color = (config.themeColor() & 0x00FFFFFF) | (alpha << 24);
-        projectBox(ctx, new Vec3d(pos.getX(), pos.getY(), pos.getZ()), 1, 1, 1, color, false);
+        int color = RenderUtils.alpha(config.themeColor(), 0.6f + 0.4f * RenderUtils.wave(3.2));
+        WorldOverlayRenderer.box(ctx, WorldOverlayRenderer.corners(
+                new Vec3d(pos.getX(), pos.getY(), pos.getZ()), 1, 1, 1), color, false);
     }
 
-    private void renderSelfChams(DrawContext ctx) {
-        boolean firstPerson = mc.gameRenderer.getCamera().getCameraPos().squaredDistanceTo(mc.player.getEyePos()) < 0.01;
-        if (firstPerson) {
-            if (config.visuals.handChams) {
-                int w = mc.getWindow().getScaledWidth(), h = mc.getWindow().getScaledHeight();
-                int x = (int) (w * 0.72), y = (int) (h * 0.62);
-                int color = config.themeColor();
-                ctx.fill(x, y, x + 34, y + 34, (color & 0x00FFFFFF) | 0x38000000);
-                drawScreenLine(ctx, x, y, x + 34, y, color);
-                drawScreenLine(ctx, x, y + 34, x + 34, y + 34, color);
-                drawScreenLine(ctx, x, y, x, y + 34, color);
-                drawScreenLine(ctx, x + 34, y, x + 34, y + 34, color);
-            }
-            return;
+    private void renderShrink(DrawContext ctx) {
+        float delta = mc.getRenderTickCounter().getTickProgress(false);
+        Iterator<Map.Entry<BlockPos, Long>> it = shrink.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<BlockPos, Long> entry = it.next();
+            float age = mc.world.getTime() - entry.getValue() + delta;
+            if (age >= config.visuals.shrinkTicks || age < 0) { it.remove(); continue; }
+            float progress = age / Math.max(1, config.visuals.shrinkTicks);
+            float left = 1f - progress;
+            double size = 1.0 - progress * progress;
+            Vec3d origin = entry.getKey().toCenterPos().add(-size * 0.5, -size * 0.5, -size * 0.5);
+            var corners = WorldOverlayRenderer.corners(origin, size, size, size);
+            WorldOverlayRenderer.fill(ctx, corners, RenderUtils.alpha(config.themeColor(), 0.3f * left));
+            WorldOverlayRenderer.box(ctx, corners, RenderUtils.alpha(config.themeColor(), left), false);
         }
-        Vec3d pos = mc.player.getLerpedPos(1.0f);
-        projectBox(ctx, new Vec3d(pos.x - 0.3, pos.y, pos.z - 0.3),
-                0.6, mc.player.getHeight(), 0.6, config.themeColor(), false);
+    }
+
+    /** Projizierte Silhouette in Third-Person; echtes Material-Chams benötigt einen Entity-Render-Layer. */
+    private void renderSelfChams(DrawContext ctx) {
+        if (mc.gameRenderer.getCamera().getCameraPos().squaredDistanceTo(mc.player.getEyePos()) < 0.01) return;
+        if (!config.visuals.selfChams) return;
+        Vec3d pos = mc.player.getLerpedPos(mc.getRenderTickCounter().getTickProgress(false));
+        var corners = WorldOverlayRenderer.corners(pos.add(-0.3, 0, -0.3),
+                0.6, mc.player.getHeight(), 0.6);
+        WorldOverlayRenderer.shape(ctx, corners, config.themeColor(), true, false);
     }
 
     private void renderNametagTags(DrawContext ctx) {
         if (mc.world == null || mc.player == null) return;
         for (PlayerEntity player : mc.world.getPlayers()) {
-            if (player == mc.player) continue;
-            double distance = player.distanceTo(mc.player);
-            if (distance > config.esp.range) continue;
+            if (player == mc.player || player.distanceTo(mc.player) > config.esp.range) continue;
             String name = player.getName().getString();
             String tag = "";
             if (antiVanish.isVanished(name)) tag = "§cVANISH";
@@ -413,62 +337,34 @@ public class NokeppClient implements ClientModInitializer {
                 if (rank != null) tag = "§6" + rank.toUpperCase(Locale.ROOT);
             }
             if (tag.isEmpty()) continue;
-            Vec3d pos = projectToScreen(player.getLerpedPos(1.0f).add(0, player.getHeight() + 0.35, 0));
-            if (!Double.isFinite(pos.x) || !Double.isFinite(pos.y)) continue;
-            int x = (int) pos.x;
-            int y = (int) pos.y - 10;
-            int textWidth = mc.textRenderer.getWidth(tag);
-            ctx.fill(x - textWidth / 2 - 3, y - 2, x + textWidth / 2 + 3, y + 9, 0xB0101018);
-            ctx.drawTextWithShadow(mc.textRenderer, tag, x - textWidth / 2, y, 0xFFFFFFFF);
+            float[] pos = ProjectionUtils.point(player.getLerpedPos(mc.getRenderTickCounter().getTickProgress(false))
+                    .add(0, player.getHeight() + 0.35, 0));
+            if (pos == null) continue;
+            WorldOverlayRenderer.pill(ctx, tag, pos[0], pos[1] - 28, config.themeColor());
         }
     }
 
-    private void tickKillEffects() {
-        if (!config.visuals.killEffects || mc.player == null || mc.world == null) {
-            lastHealth.clear();
-            return;
-        }
-        for (Entity entity : mc.world.getEntities()) {
-            if (!(entity instanceof PlayerEntity player) || player == mc.player) continue;
-            if (player.distanceTo(mc.player) > 8) continue;
-            int health = Math.max(0, Math.round(player.getHealth()));
-            Integer previous = lastHealth.put(player.getUuid(), health);
-            if (previous != null && previous > 0 && health == 0) {
-                for (int i = 0; i < 18; i++) {
-                    double angle = i * (Math.PI * 2.0 / 18.0);
-                    double vx = Math.cos(angle) * 0.08;
-                    double vz = Math.sin(angle) * 0.08;
-                    mc.world.addParticleClient(ParticleTypes.END_ROD,
-                            player.getX(), player.getY() + 0.9, player.getZ(), vx, 0.07, vz);
-                }
-                mc.world.playSound(mc.player, player.getX(), player.getY(), player.getZ(),
-                        SoundEvents.ENTITY_PLAYER_LEVELUP, SoundCategory.PLAYERS, 0.65f, 1.25f);
-            }
-        }
-        if (lastHealth.size() > 128) lastHealth.clear();
+    /** Legacy helper für die noch bestehenden HUD-/Modul-Renderpfade. */
+    private void drawScreenLine(DrawContext ctx, int x1, int y1, int x2, int y2, int color) {
+        RenderUtils.line(ctx, x1, y1, x2, y2, Math.max(1, Math.min(4, config.esp.lineWidth)), color);
     }
+
+    private boolean projectBox(DrawContext ctx, Vec3d origin, double w, double h, double d,
+                               int color, boolean cornersOnly) {
+        var c = WorldOverlayRenderer.corners(origin, w, h, d);
+        WorldOverlayRenderer.box(ctx, c, color, cornersOnly);
+        return true;
+    }
+
+    private Vec3d projectToScreen(Vec3d worldPos) {
+        float[] p = ProjectionUtils.point(worldPos);
+        return p == null ? new Vec3d(Double.NaN, Double.NaN, Double.NaN)
+                : new Vec3d(p[0], p[1], 0);
+    }
+
+    private int blend(int a, int b, float t) { return RenderUtils.mix(a, b, t); }
 
     private int hitPulse = 0;
-    private Vec3d projectToScreen(Vec3d worldPos) {
-        Camera camera = mc.gameRenderer.getCamera();
-        Vec3d cameraPos = camera.getCameraPos();
-        Vector3f cameraSpace = new Vector3f(
-                (float) (worldPos.x - cameraPos.x),
-                (float) (worldPos.y - cameraPos.y),
-                (float) (worldPos.z - cameraPos.z));
-        new Quaternionf(camera.getRotation()).conjugate().transform(cameraSpace);
-        Vector4f clip = new Vector4f(cameraSpace, 1.0f);
-        mc.gameRenderer.getBasicProjectionMatrix(70.0f).transform(clip);
-        if (clip.w <= 0.001f) return new Vec3d(Double.NaN, Double.NaN, Double.NaN);
-        double ndcX = clip.x / clip.w, ndcY = clip.y / clip.w;
-        double sx = (ndcX * 0.5 + 0.5) * mc.getWindow().getScaledWidth();
-        double sy = (0.5 - ndcY * 0.5) * mc.getWindow().getScaledHeight();
-        return new Vec3d(sx, sy, clip.z / clip.w);
-    }
-    private int blend(int a, int b, float t) {
-        int ar=(a>>>16)&255, ag=(a>>>8)&255, ab=a&255, br=(b>>>16)&255, bg=(b>>>8)&255, bb=b&255;
-        return ((int)(ar+(br-ar)*t)<<16) | ((int)(ag+(bg-ag)*t)<<8) | (int)(ab+(bb-ab)*t);
-    }
     public void onHit() { if (config.visuals.hitShake) hitPulse = 8; }
 
     // ---------- Config ----------
@@ -478,12 +374,15 @@ public class NokeppClient implements ClientModInitializer {
         if (config == null) config = new Config();
         if (config.colors == null) config.colors = new Config.Colors();
         if (config.sus == null) config.sus = new Config.Sus();
+        if (config.fx == null) config.fx = new Config.Fx();
         if (config.esp == null) config.esp = new Config.Esp();
         if (config.visuals == null) config.visuals = new Config.Visuals();
         if (config.antiVanish == null) config.antiVanish = new Config.AntiVanishCfg();
         if (config.staff == null) config.staff = new Config.StaffCfg();
         if (config.hud == null) config.hud = new Config.HudCfg();
         if (config.waypoints == null) config.waypoints = new ArrayList<>();
+        config.visuals.clamp();
+        if (config.esp.animation == null) config.esp.animation = "pulse";
     }
     public void saveConfig() {
         try { configFile.getParentFile().mkdirs(); Files.writeString(configFile.toPath(), gson.toJson(config)); }
@@ -495,6 +394,11 @@ public class NokeppClient implements ClientModInitializer {
         public Sus sus = new Sus();
         public Esp esp = new Esp();
         public Visuals visuals = new Visuals();
+        public Fx fx = new Fx();
+        public static class Fx {
+            public boolean hitParticles = true, hitMarker = true, damageNumbers = true, targetHud = true;
+            public boolean jumpCircle = true, trail = false, chinaHat = false, radar = true;
+        }
         public AntiVanishCfg antiVanish = new AntiVanishCfg();
         public StaffCfg staff = new StaffCfg();
         public HudCfg hud = new HudCfg();
@@ -571,6 +475,31 @@ public class NokeppClient implements ClientModInitializer {
             public boolean nametagTags = true;
             public boolean shrink3d = true;      // abgebaute Blöcke schrumpfen 3D zur Mitte
             public int shrinkTicks = 12;         // Dauer der Shrink-Animation in Ticks
+            public float lineThickness = 1.0f;
+            public float glowIntensity = 1.0f;
+            public float glowAlpha = 0.14f;
+            public float cornerLength = 0.24f;
+            public float outlineStrength = 0.65f;
+            public float tracerCurvature = 0.08f;
+            public float tracerAlpha = 0.9f;
+            public float chunkAlpha = 0.16f;
+            public int renderDistance = 192;
+
+            void clamp() {
+                lineThickness = range(lineThickness, 0.5f, 4f);
+                glowIntensity = range(glowIntensity, 0f, 2f);
+                glowAlpha = range(glowAlpha, 0f, 0.5f);
+                cornerLength = range(cornerLength, 0.08f, 0.5f);
+                outlineStrength = range(outlineStrength, 0f, 1f);
+                tracerCurvature = range(tracerCurvature, 0f, 0.25f);
+                tracerAlpha = range(tracerAlpha, 0.1f, 1f);
+                chunkAlpha = range(chunkAlpha, 0f, 0.5f);
+                renderDistance = Math.max(16, Math.min(512, renderDistance));
+                shrinkTicks = Math.max(8, Math.min(14, shrinkTicks));
+            }
+            private static float range(float value, float min, float max) {
+                return Float.isFinite(value) ? Math.max(min, Math.min(max, value)) : min;
+            }
         }
         // Theme-Akzente: 0 = Blau, 1 = Violett, 2 = Cyan, 3 = Grün, 4 = Orange
         public static final int[] THEMES = {0xFF3B82F6, 0xFF8B5CF6, 0xFF06B6D4, 0xFF22C55E, 0xFFF97316};
@@ -583,12 +512,15 @@ public class NokeppClient implements ClientModInitializer {
         protected Module(String name) { this.name = name; }
         public abstract void render(DrawContext ctx, int tick);
         protected int animColor(int base, int tick) {
-            String a = config.esp.animation;
-            if (a.equals("off")) return base;
-            if (a.equals("pulse")) { float t = (float)(Math.sin(tick * 0.1) + 1) / 2; return blend(base, 0xFFFFFFFF, t * 0.5f); }
-            if (a.equals("fade"))  { float t = (float)(Math.sin(tick * 0.05) + 1) / 2; return blend(base, 0x000000, t * 0.4f); }
-            if (a.equals("rainbow")) { float h = (tick % 360) / 360f; return java.awt.Color.HSBtoRGB(h, 0.8f, 1f) | 0xFF000000; }
-            return base;
+            int full = base | 0xFF000000;
+            double time = RenderUtils.time();
+            return switch (config.esp.animation == null ? "pulse" : config.esp.animation) {
+                case "pulse" -> RenderUtils.mix(full, 0xFFFFFFFF, RenderUtils.wave(2.0) * 0.35f);
+                case "fade" -> RenderUtils.alpha(full, 0.55f + 0.45f * RenderUtils.wave(1.5));
+                case "rainbow" -> java.awt.Color.HSBtoRGB((float) (time / 8.0 % 1.0), 0.65f, 1f);
+                case "smooth" -> RenderUtils.mix(full, config.themeColor(), RenderUtils.wave(1.0));
+                default -> full;
+            };
         }
         protected int blend(int a, int b, float t) {
             int ar=(a>>16)&255, ag=(a>>8)&255, ab=a&255, br=(b>>16)&255, bg=(b>>8)&255, bb=b&255;
@@ -661,6 +593,24 @@ public class NokeppClient implements ClientModInitializer {
             float t = (float)Math.max(0.15, 1 - dist / 96.0);
             return (color & 0xFFFFFF) | ((int)(t * 255) << 24);
         }
+        /** Gemeinsames Layout für Player-, Entity- und Vanish-ESP. */
+        protected void target(DrawContext ctx, Vec3d pos, double width, double height, int color,
+                              String name, double distance, float health) {
+            var c = WorldOverlayRenderer.corners(pos.add(-width / 2, 0, -width / 2), width, height, width);
+            WorldOverlayRenderer.shape(ctx, c, color, config.esp.boxes, config.esp.corners);
+            float[] bounds = WorldOverlayRenderer.bounds(c);
+            if (bounds == null) return;
+            if (bounds[2] < 0 || bounds[0] > mc.getWindow().getScaledWidth()
+                    || bounds[3] < 0 || bounds[1] > mc.getWindow().getScaledHeight()) return;
+            float center = (bounds[0] + bounds[2]) / 2f, y = bounds[1] - 3;
+            if (config.esp.distance) {
+                WorldOverlayRenderer.pill(ctx, "§7" + Math.round(distance) + "m", center, y, color);
+                y -= 13;
+            }
+            if (config.esp.names) WorldOverlayRenderer.pill(ctx, name, center, y, color);
+            if (config.esp.healthBar && health >= 0) WorldOverlayRenderer.healthBar(ctx, bounds, health);
+        }
+
         // Gebogene Tracer-Linie (Bézier mit seitlich versetztem Kontrollpunkt)
         protected void curveLine(DrawContext ctx, int x1, int y1, int x2, int y2, int color) {
             if (!config.visuals.smoothTracers) { line(ctx, x1, y1, x2, y2, color); return; }
@@ -700,26 +650,18 @@ public class NokeppClient implements ClientModInitializer {
         public PlayerEsp() { super("Player ESP"); }
         public void render(DrawContext ctx, int tick) {
             int color = animColor(config.colors.player, tick);
-            for (Entity e : mc.world.getEntities()) {
-                if (!(e instanceof PlayerEntity p) || p == mc.player) continue;
-                var pos = e.getLerpedPos(mc.getRenderTickCounter().getTickProgress(false));
-                var top = screenOf(pos.add(0, e.getHeight() + 0.3, 0));
-                double dist = mc.player.distanceTo(e);
+            float delta = mc.getRenderTickCounter().getTickProgress(false);
+            for (Entity entity : mc.world.getEntities()) {
+                if (!(entity instanceof PlayerEntity player) || player == mc.player) continue;
+                double dist = mc.player.distanceTo(entity);
+                if (dist > config.visuals.renderDistance) continue;
+                Vec3d pos = entity.getLerpedPos(delta);
                 int col = depthFade(color, dist);
-                if (config.visuals.glow) glowFill(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col);
-                if (config.esp.boxes) { box(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col); outlineBox(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col); }
-                if (config.esp.lines) {
-                    var ps = screenOf(mc.player.getLerpedPos(mc.getRenderTickCounter().getTickProgress(false)).add(0, 1.4, 0));
-                    curveLine(ctx, (int)ps.x, (int)ps.y, (int)top.x, (int)top.y, col);
-                }
-                if (config.esp.names) label(ctx, p.getName().getString(), (int)top.x - 10, (int)top.y - 10, col);
-                if (config.esp.distance) label(ctx, String.format("%.0fm", dist), (int)top.x - 8, (int)top.y, col);
-                if (config.esp.healthBar && p.getHealth() < p.getMaxHealth()) {
-                    float frac = p.getHealth() / p.getMaxHealth();
-                    int bx = (int)top.x + 4, by = (int)top.y - 8;
-                    ctx.fill(bx, by, bx + 2, by + 12, 0x80000000);
-                    ctx.fill(bx, by + (int)(12 * (1 - frac)), bx + 2, by + 12, blend(0xFF0000, 0xFF22C55E, frac));
-                }
+                if (config.esp.lines) WorldOverlayRenderer.tracer(ctx,
+                        pos.add(0, entity.getHeight() / 2.0, 0), col);
+                target(ctx, pos, entity.getWidth(), entity.getHeight(), col,
+                        player.getName().getString(), dist,
+                        player.getHealth() / Math.max(1f, player.getMaxHealth()));
             }
         }
     }
@@ -729,39 +671,66 @@ public class NokeppClient implements ClientModInitializer {
         public EntityEsp() { super("Entity ESP"); }
         public void render(DrawContext ctx, int tick) {
             int color = animColor(config.colors.entity, tick);
-            for (Entity e : mc.world.getEntities()) {
-                if (e instanceof PlayerEntity || e.isPlayer() || e == mc.player) continue;
-                if (!e.isAlive() || e.distanceTo(mc.player) > 64) continue;
-                var pos = e.getLerpedPos(mc.getRenderTickCounter().getTickProgress(false));
-                var top = screenOf(pos.add(0, e.getHeight() + 0.2, 0));
-                double dist = mc.player.distanceTo(e);
-                int col = depthFade(color, dist);
-                if (config.visuals.glow) glowFill(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.7, e.getHeight(), 0.7, col);
-                if (config.esp.boxes) { box(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.7, e.getHeight(), 0.7, col); outlineBox(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.7, e.getHeight(), 0.7, col); }
-                if (config.esp.names) label(ctx, e.getType().getName().getString(), (int)top.x - 12, (int)top.y - 10, col);
-                if (config.esp.distance) label(ctx, String.format("%.0fm", dist), (int)top.x - 8, (int)top.y, col);
+            float delta = mc.getRenderTickCounter().getTickProgress(false);
+            for (Entity entity : mc.world.getEntities()) {
+                if (entity instanceof PlayerEntity || entity.isPlayer() || entity == mc.player) continue;
+                if (itemEsp != null && itemEsp.enabled && entity instanceof net.minecraft.entity.ItemEntity) continue;
+                if (!entity.isAlive()) continue;
+                double dist = mc.player.distanceTo(entity);
+                if (dist > 64) continue;
+                target(ctx, entity.getLerpedPos(delta), entity.getWidth(), entity.getHeight(),
+                        depthFade(color, dist), entity.getType().getName().getString(), dist, -1f);
             }
         }
     }
 
-    // ---------- Block ESP (Lager-Signatur, respektiert Fake-Filter) ----------
+    // ---------- Block ESP: periodischer Scan mit Distanzsortierung ----------
     public class BlockEsp extends Module {
         public BlockEsp() { super("Block ESP"); }
-        public void render(DrawContext ctx, int tick) {
-            int color = animColor(config.colors.block, tick);
+        private final List<BlockPos> found = new ArrayList<>();
+        private long lastScan = Long.MIN_VALUE;
+        private Object scannedWorld;
+
+        private void refresh() {
+            long now = mc.world.getTime();
+            if (scannedWorld == mc.world && now >= lastScan && now - lastScan < 10) return;
+            scannedWorld = mc.world;
+            lastScan = now;
+            found.clear();
             BlockPos center = mc.player.getBlockPos();
-            for (BlockPos p : BlockPos.iterate(center.add(-32, -16, -32), center.add(32, 16, 32))) {
-                var st = mc.world.getBlockState(p);
-                if (!SusChunkFinder.STORAGE.contains(st.getBlock()) && !SusChunkFinder.REDSTONE.contains(st.getBlock())) continue;
-                if (susChunk.isFakeAt(p)) continue; // Fake-Basen bleiben unsichtbar
-                var sc = screenOf(p.toCenterPos());
-                if (config.esp.boxes) box(ctx, p, 1, 1, 1, color);
-                if (config.esp.lines && config.esp.distance) {
-                    var ps = screenOf(mc.player.getEntityPos());
-                    line(ctx, (int)ps.x, (int)ps.y, (int)sc.x, (int)sc.y, color);
-                }
+            for (BlockPos pos : BlockPos.iterate(center.add(-32, -16, -32), center.add(32, 16, 32))) {
+                var state = mc.world.getBlockState(pos);
+                if (!SusChunkFinder.STORAGE.contains(state.getBlock())
+                        && !SusChunkFinder.REDSTONE.contains(state.getBlock())) continue;
+                if (susChunk.isFakeAt(pos)) continue;
+                found.add(pos.toImmutable());
+            }
+            found.sort(Comparator.comparingDouble(pos -> pos.getSquaredDistance(center)));
+            if (found.size() > 120) found.subList(120, found.size()).clear();
+        }
+
+        public void render(DrawContext ctx, int tick) {
+            refresh();
+            int color = animColor(config.colors.block, tick);
+            int tracers = 0;
+            for (BlockPos pos : found) {
+                Vec3d center = pos.toCenterPos();
+                int col = depthFade(color, mc.player.getEntityPos().distanceTo(center));
+                var c = WorldOverlayRenderer.corners(new Vec3d(pos.getX(), pos.getY(), pos.getZ()), 1, 1, 1);
+                WorldOverlayRenderer.shape(ctx, c, col, config.esp.boxes, config.esp.corners);
+                if (config.esp.lines && tracers++ < 6) WorldOverlayRenderer.tracer(ctx, center, col);
             }
         }
+    }
+
+    public class ItemEsp extends Module {
+        public ItemEsp() { super("Item ESP"); }
+        public void render(DrawContext ctx, int tick) { effects.renderItems(ctx); }
+    }
+
+    public class FxModule extends Module {
+        public FxModule() { super("Visual FX"); }
+        public void render(DrawContext ctx, int tick) { effects.render(ctx); }
     }
 
     // ---------- Sus Chunk Finder (Kernstück) ----------
