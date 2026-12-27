@@ -76,10 +76,13 @@ public final class EffectsRenderer {
         double now = RenderUtils.time();
 
         if (target != null) {
-            if (target.isRemoved()) {
+            float health = target.getHealth();
+            if (health <= 0f || target.isDead()) {
+                if (now - lastAttack < 5) onKill(target, now);
+                target = null;
+            } else if (target.isRemoved() || now - lastAttack > 5 || !target.isAlive()) {
                 target = null;
             } else {
-                float health = target.getHealth();
                 if (health < lastHealth - 0.05f && now - lastAttack < 2 && config().fx.damageNumbers) {
                     Vec3d p = new Vec3d(target.getX() + random.nextDouble() * 0.6 - 0.3,
                             target.getY() + target.getHeight(), target.getZ() + random.nextDouble() * 0.6 - 0.3);
@@ -87,12 +90,6 @@ public final class EffectsRenderer {
                     if (numbers.size() > 40) numbers.remove(0);
                 }
                 lastHealth = health;
-                if (target.isDead() && now - lastAttack < 5) {
-                    onKill(target, now);
-                    target = null;
-                } else if (now - lastAttack > 5 || !target.isAlive()) {
-                    target = null;
-                }
             }
         }
 
