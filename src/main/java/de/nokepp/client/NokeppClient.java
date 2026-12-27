@@ -71,7 +71,7 @@ public class NokeppClient implements ClientModInitializer {
     public boolean freecam = false, slowSwing = false, freeLook = false;
     // 3D-Shrink: Blockposition -> Start-Tick des Schrumpfens
     public final Map<BlockPos, Long> shrink = new HashMap<>();
-    private BlockPos lastMine = null;
+    private BlockPos lastTargetedBlock = null;
     private final Map<UUID, Integer> lastHealth = new HashMap<>();
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
     private final File configFile = new File("config", "nokepp.json");
@@ -117,11 +117,20 @@ public class NokeppClient implements ClientModInitializer {
             antiVanish.tick();
             staffList.tick();
             tickKillEffects();
-            // Abbau-Erkennung: Block unter dem Spieler verschwindet -> Shrink-Animation starten
-            if (mc.player != null && mc.world != null && lastMine != null) {
-                if (mc.world.getBlockState(lastMine).isAir()) shrink.put(lastMine, mc.world.getTime());
+            // Abbau-Erkennung: zuletzt anvisierter Block wird entfernt -> 3D-Shrink starten.
+            if (mc.player != null && mc.world != null) {
+                BlockPos currentTarget = mc.crosshairTarget instanceof BlockHitResult hit
+                        ? hit.getBlockPos() : null;
+                if (lastTargetedBlock != null
+                        && !lastTargetedBlock.equals(currentTarget)
+                        && mc.world.getBlockState(lastTargetedBlock).isAir()) {
+                    shrink.put(lastTargetedBlock, mc.world.getTime());
+                }
+                lastTargetedBlock = currentTarget == null ? null
+                        : new BlockPos(currentTarget.getX(), currentTarget.getY(), currentTarget.getZ());
+            } else {
+                lastTargetedBlock = null;
             }
-            lastMine = mc.player != null ? mc.player.getBlockPos().down() : null;
             // Auto-Speichern: alle 30 Sekunden (600 Ticks)
             if (++autoSaveTimer >= 600) { autoSaveTimer = 0; saveConfig(); }
         });
@@ -189,13 +198,12 @@ public class NokeppClient implements ClientModInitializer {
                 long age = mc.world.getTime() - entry.getValue();
                 if (age > config.visuals.shrinkTicks) { it.remove(); continue; }
                 float progress = age / (float) Math.max(1, config.visuals.shrinkTicks);
-                int size = Math.max(1, Math.round(7.0f * (1.0f - progress)));
-                Vec3d screen = projectToScreen(entry.getKey().toCenterPos());
-                if (Double.isFinite(screen.x) && Double.isFinite(screen.y)) {
-                    ctx.fill((int) screen.x - size, (int) screen.y - size,
-                            (int) screen.x + size, (int) screen.y + size,
-                            (config.themeColor() & 0x00FFFFFF) | 0x90000000);
-                }
+                double size = Math.max(0.02, 1.0 - progress);
+                Vec3d center = entry.getKey().toCenterPos();
+                Vec3d origin = center.add(-size * 0.5, -size * 0.5, -size * 0.5);
+                int alpha = Math.max(0, Math.min(190, Math.round(190 * (1.0f - progress))));
+                int color = (config.themeColor() & 0x00FFFFFF) | (alpha << 24);
+                projectBox(ctx, origin, size, size, size, color, true);
             }
         }
         // Hit-Shake: kurzer Puls-Rand beim Treffer
