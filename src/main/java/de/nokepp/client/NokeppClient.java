@@ -41,6 +41,7 @@ import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.util.math.BlockPos;
@@ -217,8 +218,11 @@ public class NokeppClient implements ClientModInitializer {
     private void renderArmorHud(DrawContext ctx) {
         int x = config.hud.armorX, y = config.hud.armorY;
         ctx.fill(x, y, x + 108, y + 28, 0x90101018);
-        int slot = 0;
-        for (var stack : mc.player.getArmorItems()) {
+        EquipmentSlot[] armorSlots = {
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
+        };
+        for (int slot = 0; slot < armorSlots.length; slot++) {
+            var stack = mc.player.getEquippedStack(armorSlots[slot]);
             int sx = x + 4 + slot * 25;
             if (!stack.isEmpty()) {
                 ctx.drawItem(stack, sx, y + 2);
@@ -231,7 +235,6 @@ public class NokeppClient implements ClientModInitializer {
             } else {
                 ctx.fill(sx + 7, y + 10, sx + 11, y + 14, 0xFF555555);
             }
-            if (++slot >= 4) break;
         }
     }
 
