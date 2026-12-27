@@ -660,6 +660,8 @@ public class NokeppClient implements ClientModInitializer {
                         "§8[§5VANISHED§8] §f" + entry.getKey(), distance, -1f);
             }
         }
+    }
+
     // ---------- Staff List (verschiebbar, füllt sich automatisch) ----------
     public class StaffList extends Module {
         public StaffList() { super("Staff List"); }
