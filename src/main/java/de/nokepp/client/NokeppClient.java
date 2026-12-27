@@ -438,7 +438,7 @@ public class NokeppClient implements ClientModInitializer {
                     double angle = i * (Math.PI * 2.0 / 18.0);
                     double vx = Math.cos(angle) * 0.08;
                     double vz = Math.sin(angle) * 0.08;
-                    mc.world.addParticle(ParticleTypes.END_ROD, true, true,
+                    mc.world.addParticleClient(ParticleTypes.END_ROD,
                             player.getX(), player.getY() + 0.9, player.getZ(), vx, 0.07, vz);
                 }
                 mc.world.playSound(mc.player, player.getX(), player.getY(), player.getZ(),
