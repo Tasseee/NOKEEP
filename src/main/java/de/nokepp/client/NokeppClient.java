@@ -668,7 +668,7 @@ public class NokeppClient implements ClientModInitializer {
             }
         }
         private int scoreColor(int score) {
-            int t = Math.min(1, score / 12f);
+            float t = Math.min(1.0f, score / 12.0f);
             return blend(0xFF22C55E, config.colors.sus, t);
         }
     }
