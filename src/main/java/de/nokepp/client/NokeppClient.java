@@ -926,30 +926,30 @@ public class NokeppClient implements ClientModInitializer {
         }
 
         public void render(DrawContext ctx, int tick) {
-            for (Sus s : results) {
-                if (s.fake) continue; // Fakes: kein Sus-Chunk, kein ESP, nichts
-                // Score-Färbung: grün (niedrig) -> rot (hoch)
-                int color = animColor(scoreColor(s.score), tick);
-                BlockPos c = new BlockPos(s.chunk.x * 16 + 8, 64, s.chunk.z * 16 + 8);
-                var screen = screenOf(c.toCenterPos());
+            for (Sus result : results) {
+                if (result.fake || result.chunk == null) continue;
+                int color = animColor(scoreColor(result.score), tick);
+                double x = result.chunk.x * 16.0, z = result.chunk.z * 16.0;
+                Vec3d center = new Vec3d(x + 8, 68, z + 8);
                 if (config.sus.overlay) {
-                    // Heatmap-Look: halbtransparente Füllung + Eckakzente, Intensität nach Score
-                    int alpha = 40 + scoreColor(s.score) % 60;
-                    if (config.visuals.pulseOverlay) alpha += (int)((Math.sin(tick * 0.08) + 1) * 25); // Pulsieren
-                    int fill = (color & 0xFFFFFF) | (Math.min(120, alpha) << 24);
-                    var cam = mc.gameRenderer.getCamera();
-                    var v1 = projectToScreen(new Vec3d(s.chunk.x*16, 68, s.chunk.z*16));
-                    var v2 = projectToScreen(new Vec3d(s.chunk.x*16+16, 68, s.chunk.z*16+16));
-                    ctx.fill((int)v1.x, (int)v1.y, (int)v2.x, (int)v2.y, fill);
-                    box(ctx, new BlockPos(s.chunk.x*16, 60, s.chunk.z*16), 16, 8, 16, color);
+                    float pulse = config.visuals.pulseOverlay
+                            ? 0.7f + 0.3f * RenderUtils.wave(2.4) : 1f;
+                    var top = WorldOverlayRenderer.corners(new Vec3d(x, 68, z), 16, 0.02, 16);
+                    WorldOverlayRenderer.fill(ctx, top,
+                            RenderUtils.alpha(color, config.visuals.chunkAlpha * pulse));
+                    var volume = WorldOverlayRenderer.corners(new Vec3d(x, 60, z), 16, 8, 16);
+                    WorldOverlayRenderer.box(ctx, volume, color, config.esp.corners);
                 }
-                if (config.esp.lines) {
-                    var ps = screenOf(mc.player.getEntityPos());
-                    line(ctx, (int)ps.x, (int)ps.y, (int)screen.x, (int)screen.y, color);
-                }
-                String tag = s.doubled ? "DOPP " : (s.fleeting ? "FLÜCHTIG " : "SUS ");
-                // Doppelbasis: Fake über echter Basis -> beide zeigen, nur die echte zählt
-                label(ctx, tag + s.score + " (" + s.blocks + ")", (int)screen.x - 14, (int)screen.y - 12, color);
+                if (config.esp.lines) WorldOverlayRenderer.tracer(ctx, center, color);
+                float[] screen = ProjectionUtils.point(center);
+                if (screen == null) continue;
+                String tag = result.doubled ? "DOPP " : (result.fleeting ? "FLÜCHTIG " : "SUS ");
+                WorldOverlayRenderer.pill(ctx,
+                        "§7" + (result.chunk.x * 16 + 8) + " / " + (result.chunk.z * 16 + 8),
+                        screen[0], screen[1] - 4, color);
+                WorldOverlayRenderer.pill(ctx,
+                        tag + result.score + " (" + result.blocks + ")",
+                        screen[0], screen[1] - 17, color);
             }
         }
         private int scoreColor(int score) {
@@ -994,21 +994,15 @@ public class NokeppClient implements ClientModInitializer {
             if (alerted.size() > 64) alerted.clear();
         }
         public void render(DrawContext ctx, int tick) {
-            if (!config.antiVanish.ghost) return;
-            int color = animColor(0xFFA855F7, tick); // Violett-Geisterlook
-            for (var en : vanished.entrySet()) {
-                Vec3d pos = en.getValue();
+            if (!config.antiVanish.ghost || mc.player == null) return;
+            int color = animColor(0xFFA855F7, tick);
+            for (var entry : vanished.entrySet()) {
+                Vec3d pos = entry.getValue();
                 if (pos == null) continue;
-                double dist = mc.player.getEntityPos().distanceTo(pos);
-                if (dist > config.antiVanish.range) continue;
-                BlockPos bp = new BlockPos((int)pos.x, (int)pos.y, (int)pos.z);
-                int col = depthFade(color, dist);
-                // Full-Bright-Geist: gefüllte Silhouette durch Wände (kein Culling)
-                if (config.visuals.glow) glowFill(ctx, bp, 0.6, 1.8, 0.6, col);
-                // Hitbox-Tracking: farbiger Rand um die unsichtbare Box
-                if (config.esp.boxes) { box(ctx, bp, 0.6, 1.8, 0.6, col); outlineBox(ctx, bp, 0.6, 1.8, 0.6, col); }
-                if (config.esp.names) label(ctx, "§8[§5VANISHED§8] §f" + en.getKey(), (int)screenOf(pos.add(0, 2.1, 0)).x - 14, (int)screenOf(pos.add(0, 2.1, 0)).y - 10, col);
-                if (config.esp.distance) label(ctx, String.format("%.0fm", dist), (int)screenOf(pos.add(0, 2.1, 0)).x - 8, (int)screenOf(pos.add(0, 2.1, 0)).y, col);
+                double distance = mc.player.getEntityPos().distanceTo(pos);
+                if (distance > config.antiVanish.range) continue;
+                target(ctx, pos, 0.6, 1.8, depthFade(color, distance),
+                        "§8[§5VANISHED§8] §f" + entry.getKey(), distance, -1f);
             }
         }
     }
