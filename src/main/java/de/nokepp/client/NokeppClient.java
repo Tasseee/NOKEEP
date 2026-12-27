@@ -120,8 +120,8 @@ public class NokeppClient implements ClientModInitializer {
         if (config.visuals.watermark) {
             String text = NAME + " v1.2";
             int w = ctx.getTextRenderer().getWidth(text);
-            int wx = (width - w) / 2, wy = 4;
-            int base = themeColor();
+            int wx = (mc.getWindow().getScaledWidth() - w) / 2, wy = 4;
+            int base = config.themeColor();
             float t = (float)(Math.sin(tick * 0.06) + 1) / 2;
             int col = blend(base, 0xFFFFFFFF, t * 0.6f);
             ctx.fill(wx - 4, wy - 2, wx + w + 4, wy + 11, 0x60000000);
@@ -129,10 +129,10 @@ public class NokeppClient implements ClientModInitializer {
         }
         // Eigener animierter Crosshair: pulsierende Arme + Theme-Akzent
         if (config.visuals.crosshair) {
-            int cx = width / 2, cy = height / 2;
+            int cx = mc.getWindow().getScaledWidth() / 2, cy = mc.getWindow().getScaledHeight() / 2;
             float pulse = (float)(Math.sin(tick * 0.15) + 1) / 2;
             int gap = 3 + (int)(pulse * 2);
-            int col = themeColor();
+            int col = config.themeColor();
             ctx.fill(cx - gap - 4, cy, cx - gap, cy + 1, col);
             ctx.fill(cx + gap, cy, cx + gap + 4, cy + 1, col);
             ctx.fill(cx, cy - gap - 4, cx + 1, cy - gap, col);
@@ -174,8 +174,10 @@ public class NokeppClient implements ClientModInitializer {
         if (config.visuals.hitShake && hitPulse > 0) {
             int a = (int)(hitPulse * 90);
             int col = (a << 24) | 0xFF2222;
-            ctx.fill(0, 0, width, 3, col); ctx.fill(0, height - 3, width, height, col);
-            ctx.fill(0, 0, 3, height, col); ctx.fill(width - 3, 0, width, height, col);
+            int screenWidth = mc.getWindow().getScaledWidth();
+            int screenHeight = mc.getWindow().getScaledHeight();
+            ctx.fill(0, 0, screenWidth, 3, col); ctx.fill(0, screenHeight - 3, screenWidth, screenHeight, col);
+            ctx.fill(0, 0, 3, screenHeight, col); ctx.fill(screenWidth - 3, 0, screenWidth, screenHeight, col);
             hitPulse--;
         }
     }
@@ -245,7 +247,7 @@ public class NokeppClient implements ClientModInitializer {
         }
         // Theme-Akzente: 0 = Blau, 1 = Violett, 2 = Cyan, 3 = Grün, 4 = Orange
         public static final int[] THEMES = {0xFF3B82F6, 0xFF8B5CF6, 0xFF06B6D4, 0xFF22C55E, 0xFFF97316};
-        public int themeColor() { return THEMES[config.visuals.theme % THEMES.length]; }
+        public int themeColor() { return THEMES[Math.floorMod(visuals.theme, THEMES.length)]; }
     }
 
     // ---------- Modul-Basis ----------
@@ -601,8 +603,8 @@ public class NokeppClient implements ClientModInitializer {
             // Rotations-Normalisierung: Sortierung + Spiegeln
             char[] a = s.toCharArray(); Arrays.sort(a);
             String r1 = new String(a);
-            char[] b = new String(a).reverse().toCharArray();
-            return r1 + "|" + new String(b);
+            String reversed = new StringBuilder(r1).reverse().toString();
+            return r1 + "|" + reversed;
         }
 
         public void render(DrawContext ctx, int tick) {
@@ -661,12 +663,13 @@ public class NokeppClient implements ClientModInitializer {
                     ctx.getTextRenderer().drawWithShadow("Namen: " + on(config.esp.names), p.x + 4, y, 0xCCCCCC); y += 11;
                     ctx.getTextRenderer().drawWithShadow("Distanz: " + on(config.esp.distance), p.x + 4, y, 0xCCCCCC); y += 11;
                     ctx.getTextRenderer().drawWithShadow("Outline: " + on(config.visuals.outline), p.x + 4, y, 0xCCCCCC); y += 11;
-                    ctx.getTextRenderer().drawWithShadow("Theme: " + (config.visuals.theme + 1) + "/" + THEMES.length, p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.getTextRenderer().drawWithShadow("Theme: " + (config.visuals.theme + 1) + "/" + Config.THEMES.length, p.x + 4, y, 0xCCCCCC); y += 11;
                     if (p.m == susChunk) {
                         ctx.getTextRenderer().drawWithShadow("Radius: " + config.sus.radiusChunks + " Chunks", p.x + 4, y, 0xCCCCCC); y += 11;
                         ctx.getTextRenderer().drawWithShadow("Min-Score: " + config.sus.minScore, p.x + 4, y, 0xCCCCCC); y += 11;
                         ctx.getTextRenderer().drawWithShadow("Base-Alert: " + on(config.sus.baseAlert), p.x + 4, y, 0xCCCCCC); y += 11;
-                        ctx.getTextRenderer().drawWithShadow("Fake-Regeln: " + (config.sus.fakeHash?"H ":") + (config.sus.fakeRotate?"R ":") + (config.sus.fakeDistance?"D ":") + (config.sus.fakeStack?"S ":") + (config.sus.fakeIsolated?"I ":") + (config.sus.fakeHopper?"K ":") + (config.sus.fakeTime?"Z":""), p.x + 4, y, 0xCCCCCC);
+                        String fakeRules = "Fake-Regeln: " + (config.sus.fakeHash ? "H " : "") + (config.sus.fakeRotate ? "R " : "") + (config.sus.fakeDistance ? "D " : "") + (config.sus.fakeStack ? "S " : "") + (config.sus.fakeHopper ? "K " : "") + (config.sus.fakeTime ? "Z" : "");
+                        ctx.getTextRenderer().drawWithShadow(fakeRules, p.x + 4, y, 0xCCCCCC);
                     }
                 }
             }
@@ -689,9 +692,8 @@ public class NokeppClient implements ClientModInitializer {
                             else if (my >= y + 44 && my < y + 55) { config.sus.fakeRotate = !config.sus.fakeRotate; }
                             else if (my >= y + 55 && my < y + 66) { config.sus.fakeDistance = !config.sus.fakeDistance; }
                             else if (my >= y + 66 && my < y + 77) { config.sus.fakeStack = !config.sus.fakeStack; }
-                            else if (my >= y + 77 && my < y + 88) { config.sus.fakeIsolated = !config.sus.fakeIsolated; }
-                            else if (my >= y + 88 && my < y + 99) { config.sus.fakeHopper = !config.sus.fakeHopper; }
-                            else if (my >= y + 99 && my < y + 110) { config.sus.fakeTime = !config.sus.fakeTime; }
+                            else if (my >= y + 77 && my < y + 88) { config.sus.fakeHopper = !config.sus.fakeHopper; }
+                            else if (my >= y + 88 && my < y + 99) { config.sus.fakeTime = !config.sus.fakeTime; }
                         } else {
                             if (my >= y && my < y + 11) { config.esp.animation = ANIMS[(Arrays.asList(ANIMS).indexOf(config.esp.animation) + 1) % ANIMS.length]; }
                             else if (my >= y + 11 && my < y + 22) { config.esp.lines = !config.esp.lines; }
@@ -699,7 +701,7 @@ public class NokeppClient implements ClientModInitializer {
                             else if (my >= y + 33 && my < y + 44) { config.esp.names = !config.esp.names; }
                             else if (my >= y + 44 && my < y + 55) { config.esp.distance = !config.esp.distance; }
                             else if (my >= y + 55 && my < y + 66) { config.visuals.outline = !config.visuals.outline; }
-                            else if (my >= y + 66 && my < y + 77) { config.visuals.theme = (config.visuals.theme + 1) % THEMES.length; }
+                            else if (my >= y + 66 && my < y + 77) { config.visuals.theme = (config.visuals.theme + 1) % Config.THEMES.length; }
                         }
                         saveConfig();
                     }
