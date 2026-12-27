@@ -901,10 +901,14 @@ public class NokeppClient implements ClientModInitializer {
             int hoppers = 0, chests = 0;
             WorldChunk ch = mc.world.getChunk(s.chunk.x, s.chunk.z);
             if (ch == null) return false;
-            for (int sy = -4; sy <= 20; sy++) {
-                net.minecraft.world.chunk.ChunkSection sec = ch.getSection(sy);
+            // Auch hier echte Section-Array-Indizes verwenden; negative Welt-Section-Y-Werte sind keine Indizes.
+            int bottomY = mc.world.getBottomY();
+            net.minecraft.world.chunk.ChunkSection[] sections = ch.getSectionArray();
+            for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
+                net.minecraft.world.chunk.ChunkSection sec = sections[sectionIndex];
                 if (sec == null || sec.isEmpty()) continue;
-                for (BlockPos p : BlockPos.iterate(new BlockPos(s.chunk.x*16, sy*16, s.chunk.z*16), new BlockPos(s.chunk.x*16+15, sy*16+15, s.chunk.z*16+15))) {
+                int sectionY = bottomY + (sectionIndex << 4);
+                for (BlockPos p : BlockPos.iterate(new BlockPos(s.chunk.x*16, sectionY, s.chunk.z*16), new BlockPos(s.chunk.x*16+15, sectionY+15, s.chunk.z*16+15))) {
                     var b = mc.world.getBlockState(p).getBlock();
                     if (b == net.minecraft.block.Blocks.HOPPER) hoppers++;
                     if (b == net.minecraft.block.Blocks.CHEST) chests++;
