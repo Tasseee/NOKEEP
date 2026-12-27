@@ -64,6 +64,7 @@ public class NokeppClient implements ClientModInitializer {
     public StaffList staffList = new StaffList();
     public ClickGui gui;
     public KeyBinding menuKey, freecamKey, slowSwingKey, freeLookKey;
+    public KeyBinding hudEditorKey, waypointAddKey, waypointRemoveKey;
     public boolean freecam = false, slowSwing = false, freeLook = false;
     // 3D-Shrink: Blockposition -> Start-Tick des Schrumpfens
     public final Map<BlockPos, Long> shrink = new HashMap<>();
@@ -91,11 +92,20 @@ public class NokeppClient implements ClientModInitializer {
                 "key.nokepp.slowswing", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, category));
         freeLookKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.nokepp.freelook", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_V, category));
+        hudEditorKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.nokepp.hud_editor", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F6, category));
+        waypointAddKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.nokepp.waypoint_add", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F8, category));
+        waypointRemoveKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.nokepp.waypoint_remove", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F9, category));
         ClientTickEvents.END_CLIENT_TICK.register(c -> {
             while (menuKey.wasPressed()) { if (gui == null) gui = new ClickGui(); mc.setScreen(gui); }
             while (freecamKey.wasPressed()) freecam = !freecam;
             while (slowSwingKey.wasPressed()) slowSwing = !slowSwing;
             while (freeLookKey.wasPressed()) freeLook = !freeLook;
+            while (hudEditorKey.wasPressed()) mc.setScreen(new HudEditorScreen());
+            while (waypointAddKey.wasPressed()) addWaypoint();
+            while (waypointRemoveKey.wasPressed()) removeLastWaypoint();
             susChunk.tick();
             antiVanish.tick();
             staffList.tick();
@@ -117,6 +127,10 @@ public class NokeppClient implements ClientModInitializer {
         for (Module m : modules) if (m.enabled && m.hud) m.render(ctx, tick);
         // Staff-Liste: eigenständig, unabhängig von den Module-Flags (auch wenn sie im Menü aus ist)
         staffList.render(ctx, tick);
+        if (config.hud.keystrokes) renderKeystrokes(ctx);
+        if (config.hud.armor) renderArmorHud(ctx);
+        if (config.hud.cooldown) renderCooldownHud(ctx);
+        if (config.hud.waypoints) renderWaypoints(ctx);
         // HUD: Client-Name + aktive Module
         int y = 4;
         ctx.drawTextWithShadow(mc.textRenderer,"§f§l" + NAME + " §7v1.2", 4, y, 0xFFFFFF); y += 12;
@@ -185,6 +199,95 @@ public class NokeppClient implements ClientModInitializer {
             hitPulse--;
         }
     }
+    private void drawHudKey(DrawContext ctx, String label, int x, int y, int w, boolean pressed) {
+        ctx.fill(x, y, x + w, y + 16, pressed ? config.themeColor() : 0xB0101018);
+        int tx = x + (w - mc.textRenderer.getWidth(label)) / 2;
+        ctx.drawTextWithShadow(mc.textRenderer, label, tx, y + 4, 0xFFFFFFFF);
+    }
+
+    private void renderKeystrokes(DrawContext ctx) {
+        int x = config.hud.keystrokesX, y = config.hud.keystrokesY;
+        drawHudKey(ctx, "W", x + 20, y, 18, mc.options.forwardKey.isPressed());
+        drawHudKey(ctx, "A", x, y + 18, 18, mc.options.leftKey.isPressed());
+        drawHudKey(ctx, "S", x + 20, y + 18, 18, mc.options.backKey.isPressed());
+        drawHudKey(ctx, "D", x + 40, y + 18, 18, mc.options.rightKey.isPressed());
+        drawHudKey(ctx, "SPACE", x, y + 36, 58, mc.options.jumpKey.isPressed());
+    }
+
+    private void renderArmorHud(DrawContext ctx) {
+        int x = config.hud.armorX, y = config.hud.armorY;
+        ctx.fill(x, y, x + 108, y + 28, 0x90101018);
+        int slot = 0;
+        for (var stack : mc.player.getArmorItems()) {
+            int sx = x + 4 + slot * 25;
+            if (!stack.isEmpty()) {
+                ctx.drawItem(stack, sx, y + 2);
+                if (stack.isDamageable()) {
+                    float durability = 1.0f - stack.getDamage() / (float) Math.max(1, stack.getMaxDamage());
+                    int bar = Math.max(0, Math.min(18, Math.round(18 * durability)));
+                    ctx.fill(sx, y + 22, sx + 18, y + 24, 0xFF333333);
+                    ctx.fill(sx, y + 22, sx + bar, y + 24, durability > 0.25f ? 0xFF22C55E : 0xFFEF4444);
+                }
+            } else {
+                ctx.fill(sx + 7, y + 10, sx + 11, y + 14, 0xFF555555);
+            }
+            if (++slot >= 4) break;
+        }
+    }
+
+    private void renderCooldownHud(DrawContext ctx) {
+        int x = config.hud.cooldownX, y = config.hud.cooldownY;
+        float progress = Math.max(0.0f, Math.min(1.0f, mc.player.getAttackCooldownProgress(0.0f)));
+        ctx.fill(x, y, x + 98, y + 23, 0x90101018);
+        ctx.drawTextWithShadow(mc.textRenderer, "Attack " + Math.round(progress * 100) + "%", x + 4, y + 3, 0xFFFFFFFF);
+        ctx.fill(x + 4, y + 14, x + 94, y + 19, 0xFF303038);
+        ctx.fill(x + 4, y + 14, x + 4 + Math.round(90 * progress), y + 19,
+                progress >= 0.99f ? 0xFF22C55E : config.themeColor());
+    }
+
+    private String currentDimension() {
+        return mc.world == null ? "" : mc.world.getRegistryKey().getValue().toString();
+    }
+
+    private void addWaypoint() {
+        if (mc.player == null || mc.world == null) return;
+        if (config.waypoints.size() >= 32) config.waypoints.remove(0);
+        BlockPos pos = mc.player.getBlockPos();
+        String name = "WP-" + (config.waypoints.size() + 1);
+        config.waypoints.add(new Config.Waypoint(name, currentDimension(),
+                pos.getX(), pos.getY(), pos.getZ()));
+        mc.player.sendMessage(Text.literal("§b[NOKEPP] §fWegpunkt gespeichert: " + name), false);
+        saveConfig();
+    }
+
+    private void removeLastWaypoint() {
+        if (mc.player == null) return;
+        if (config.waypoints.isEmpty()) {
+            mc.player.sendMessage(Text.literal("§7[NOKEPP] Keine Wegpunkte gespeichert."), false);
+            return;
+        }
+        Config.Waypoint removed = config.waypoints.remove(config.waypoints.size() - 1);
+        mc.player.sendMessage(Text.literal("§7[NOKEPP] Wegpunkt entfernt: " + removed.name), false);
+        saveConfig();
+    }
+
+    private void renderWaypoints(DrawContext ctx) {
+        if (mc.player == null || mc.world == null) return;
+        String dimension = currentDimension();
+        for (Config.Waypoint waypoint : config.waypoints) {
+            if (waypoint == null || !dimension.equals(waypoint.dimension)) continue;
+            Vec3d worldPos = new Vec3d(waypoint.x + 0.5, waypoint.y + 0.5, waypoint.z + 0.5);
+            Vec3d screen = projectToScreen(worldPos);
+            if (!Double.isFinite(screen.x) || !Double.isFinite(screen.y)
+                    || screen.z < -1.0 || screen.z > 1.0) continue;
+            double distance = mc.player.getEntityPos().distanceTo(worldPos);
+            String text = waypoint.name + " §7" + Math.round(distance) + "m";
+            int sx = (int) screen.x, sy = (int) screen.y;
+            ctx.fill(sx - 3, sy - 3, sx + 4, sy + 4, config.themeColor());
+            ctx.drawTextWithShadow(mc.textRenderer, text, sx + 6, sy - 4, 0xFFFFFFFF);
+        }
+    }
+
     private int hitPulse = 0;
     private Vec3d projectToScreen(Vec3d worldPos) {
         Camera camera = mc.gameRenderer.getCamera();
@@ -212,12 +315,15 @@ public class NokeppClient implements ClientModInitializer {
     public void loadConfig() {
         try { if (configFile.exists()) config = gson.fromJson(Files.readString(configFile.toPath()), Config.class); }
         catch (Exception e) { config = new Config(); }
+        if (config == null) config = new Config();
         if (config.colors == null) config.colors = new Config.Colors();
         if (config.sus == null) config.sus = new Config.Sus();
         if (config.esp == null) config.esp = new Config.Esp();
         if (config.visuals == null) config.visuals = new Config.Visuals();
         if (config.antiVanish == null) config.antiVanish = new Config.AntiVanishCfg();
         if (config.staff == null) config.staff = new Config.StaffCfg();
+        if (config.hud == null) config.hud = new Config.HudCfg();
+        if (config.waypoints == null) config.waypoints = new ArrayList<>();
     }
     public void saveConfig() {
         try { configFile.getParentFile().mkdirs(); Files.writeString(configFile.toPath(), gson.toJson(config)); }
@@ -231,6 +337,23 @@ public class NokeppClient implements ClientModInitializer {
         public Visuals visuals = new Visuals();
         public AntiVanishCfg antiVanish = new AntiVanishCfg();
         public StaffCfg staff = new StaffCfg();
+        public HudCfg hud = new HudCfg();
+        public List<Waypoint> waypoints = new ArrayList<>();
+        public static class HudCfg {
+            public boolean keystrokes = true, armor = true, cooldown = true, waypoints = true;
+            public int keystrokesX = 8, keystrokesY = 154;
+            public int armorX = 8, armorY = 218;
+            public int cooldownX = 8, cooldownY = 252;
+        }
+        public static class Waypoint {
+            public String name = "Waypoint";
+            public String dimension = "minecraft:overworld";
+            public double x, y, z;
+            public Waypoint() {}
+            public Waypoint(String name, String dimension, double x, double y, double z) {
+                this.name = name; this.dimension = dimension; this.x = x; this.y = y; this.z = z;
+            }
+        }
         public static class StaffCfg {
             public boolean visible = true;   // Staff-Liste ein-/ausblenden
             public int x = 8, y = 120;       // Position auf dem Bildschirm (per Drag)
@@ -821,6 +944,74 @@ public class NokeppClient implements ClientModInitializer {
             if (drag) { drag = false; config.staff.x = x; config.staff.y = y; NokeppClient.INSTANCE.saveConfig(); }
             return false;
         }
+    }
+
+    // ---------- HUD Editor (F6) ----------
+    public class HudEditorScreen extends Screen {
+        private String dragging;
+        public HudEditorScreen() { super(Text.literal("NOKEPP HUD Editor")); }
+
+        private void widget(DrawContext ctx, String label, int x, int y, int w, int h, boolean enabled) {
+            int bg = enabled ? 0xB0101018 : 0x90505050;
+            ctx.fill(x, y, x + w, y + h, bg);
+            ctx.fill(x, y, x + w, y + 2, config.themeColor());
+            ctx.drawTextWithShadow(mc.textRenderer, label + (enabled ? "" : " §c(AUS)"), x + 4, y + 5, 0xFFFFFFFF);
+        }
+
+        public void render(DrawContext ctx, int mx, int my, float dt) {
+            ctx.fill(0, 0, width, height, 0xA0000000);
+            ctx.drawTextWithShadow(mc.textRenderer, "HUD EDITOR", 8, 8, 0xFFFFFFFF);
+            ctx.drawTextWithShadow(mc.textRenderer, "Linksklick + ziehen: verschieben | Rechtsklick: ein/aus | ESC: speichern", 8, 21, 0xFFCCCCCC);
+            widget(ctx, "Keystrokes", config.hud.keystrokesX, config.hud.keystrokesY, 60, 54, config.hud.keystrokes);
+            widget(ctx, "Armor HUD", config.hud.armorX, config.hud.armorY, 108, 28, config.hud.armor);
+            widget(ctx, "Cooldown", config.hud.cooldownX, config.hud.cooldownY, 98, 23, config.hud.cooldown);
+            ctx.drawTextWithShadow(mc.textRenderer, "Waypoints: F8 speichern | F9 letzten entfernen", 8, height - 20, 0xFFCCCCCC);
+        }
+
+        public boolean mouseClicked(Click click, boolean doubleClick) {
+            int mx = (int) click.x(), my = (int) click.y();
+            boolean right = click.button() == 1;
+            if (inside(mx, my, config.hud.keystrokesX, config.hud.keystrokesY, 60, 54)) {
+                if (right) config.hud.keystrokes = !config.hud.keystrokes; else dragging = "keys";
+            } else if (inside(mx, my, config.hud.armorX, config.hud.armorY, 108, 28)) {
+                if (right) config.hud.armor = !config.hud.armor; else dragging = "armor";
+            } else if (inside(mx, my, config.hud.cooldownX, config.hud.cooldownY, 98, 23)) {
+                if (right) config.hud.cooldown = !config.hud.cooldown; else dragging = "cooldown";
+            } else return super.mouseClicked(click, doubleClick);
+            saveConfig();
+            return true;
+        }
+
+        private boolean inside(int mx, int my, int x, int y, int w, int h) {
+            return mx >= x && mx <= x + w && my >= y && my <= y + h;
+        }
+
+        public boolean mouseDragged(Click click, double dx, double dy) {
+            if (dragging == null) return super.mouseDragged(click, dx, dy);
+            int moveX = (int) Math.round(dx), moveY = (int) Math.round(dy);
+            if (dragging.equals("keys")) {
+                config.hud.keystrokesX = Math.max(0, Math.min(width - 60, config.hud.keystrokesX + moveX));
+                config.hud.keystrokesY = Math.max(0, Math.min(height - 54, config.hud.keystrokesY + moveY));
+            } else if (dragging.equals("armor")) {
+                config.hud.armorX = Math.max(0, Math.min(width - 108, config.hud.armorX + moveX));
+                config.hud.armorY = Math.max(0, Math.min(height - 28, config.hud.armorY + moveY));
+            } else if (dragging.equals("cooldown")) {
+                config.hud.cooldownX = Math.max(0, Math.min(width - 98, config.hud.cooldownX + moveX));
+                config.hud.cooldownY = Math.max(0, Math.min(height - 23, config.hud.cooldownY + moveY));
+            }
+            return true;
+        }
+
+        public boolean mouseReleased(Click click) {
+            if (dragging != null) {
+                dragging = null;
+                saveConfig();
+                return true;
+            }
+            return super.mouseReleased(click);
+        }
+
+        public void close() { saveConfig(); super.close(); }
     }
 
     // ---------- ClickGui (Rechts-Shift) ----------
