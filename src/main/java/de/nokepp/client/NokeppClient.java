@@ -399,7 +399,7 @@ public class NokeppClient implements ClientModInitializer {
             String name = player.getName().getString();
             String tag = "";
             if (antiVanish.isVanished(name)) tag = "§cVANISH";
-            else if (config.staff.enabled) {
+            else if (staffList.enabled) {
                 String rank = staffList.rankOf(name);
                 if (rank != null) tag = "§6" + rank.toUpperCase(Locale.ROOT);
             }
