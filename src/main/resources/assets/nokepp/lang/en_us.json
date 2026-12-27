@@ -1,0 +1,10 @@
+{
+  "category.nokepp.general": "NOKEPP",
+  "key.nokepp.menu": "Open Click GUI",
+  "key.nokepp.freecam": "Toggle Freecam",
+  "key.nokepp.slowswing": "Toggle Slow Swing",
+  "key.nokepp.freelook": "Toggle Free Look",
+  "key.nokepp.hud_editor": "Open HUD Editor",
+  "key.nokepp.waypoint_add": "Save Waypoint",
+  "key.nokepp.waypoint_remove": "Remove Last Waypoint"
+}
