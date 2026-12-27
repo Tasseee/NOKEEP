@@ -138,7 +138,7 @@ public class NokeppClient implements ClientModInitializer {
         if (config.visuals.watermark) {
             String text = NAME + " v1.2";
             int w = mc.textRenderer.getWidth(text);
-            int wx = (width - w) / 2, wy = 4;
+            int wx = (mc.getWindow().getScaledWidth() - w) / 2, wy = 4;
             int base = config.themeColor();
             float t = (float)(Math.sin(tick * 0.06) + 1) / 2;
             int col = blend(base, 0xFFFFFFFF, t * 0.6f);
@@ -147,7 +147,7 @@ public class NokeppClient implements ClientModInitializer {
         }
         // Eigener animierter Crosshair: pulsierende Arme + Theme-Akzent
         if (config.visuals.crosshair) {
-            int cx = width / 2, cy = height / 2;
+            int cx = mc.getWindow().getScaledWidth() / 2, cy = mc.getWindow().getScaledHeight() / 2;
             float pulse = (float)(Math.sin(tick * 0.15) + 1) / 2;
             int gap = 3 + (int)(pulse * 2);
             int col = config.themeColor();
@@ -730,7 +730,7 @@ public class NokeppClient implements ClientModInitializer {
                 if (p == mc.player) continue;
                 boolean inTab = false;
                 if (mc.getNetworkHandler() != null) for (var entry : mc.getNetworkHandler().getPlayerList())
-                    if (entry.getProfile().getName().equals(p.getName().getString())) { inTab = true; break; }
+                    if (entry.getProfile().name().equals(p.getName().getString())) { inTab = true; break; }
                 if (!inTab) vanished.put(p.getName().getString(), p.getEntityPos());
             }
             // 3) Staff-Live-Alert: neuer vanished Spieler in der Nähe -> Chat + Sound
@@ -749,7 +749,7 @@ public class NokeppClient implements ClientModInitializer {
             for (var en : vanished.entrySet()) {
                 Vec3d pos = en.getValue();
                 if (pos == null) continue;
-                double dist = mc.player.distanceTo(pos);
+                double dist = mc.player.getEntityPos().distanceTo(pos);
                 if (dist > config.antiVanish.range) continue;
                 BlockPos bp = new BlockPos((int)pos.x, (int)pos.y, (int)pos.z);
                 int col = depthFade(color, dist);
@@ -778,7 +778,7 @@ public class NokeppClient implements ClientModInitializer {
             if (mc.getNetworkHandler() == null) return;
             entries.clear();
             for (var entry : mc.getNetworkHandler().getPlayerList()) {
-                String name = entry.getProfile().getName();
+                String name = entry.getProfile().name();
                 String rank = rankOf(name);
                 if (rank != null) entries.add(new String[]{name, rank});
             }
