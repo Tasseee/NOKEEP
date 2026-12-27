@@ -802,10 +802,15 @@ public class NokeppClient implements ClientModInitializer {
                 int score = 0, blocks = 0;
                 StringBuilder sig = new StringBuilder();
                 // Performance: nur geladene Sektionen des Chunks scannen, kein volles 384-hohes Gitter
-                for (int sy = -4; sy <= 20; sy++) {
-                    net.minecraft.world.chunk.ChunkSection sec = ch.getSection(sy);
+                // Chunk#getSection erwartet einen Array-Index (0..sectionCount-1), keine absolute Section-Y-Koordinate.
+                // Die Welt-Unterkante liefert die passende Block-Y-Koordinate für Index 0.
+                int bottomY = mc.world.getBottomY();
+                net.minecraft.world.chunk.ChunkSection[] sections = ch.getSectionArray();
+                for (int sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
+                    net.minecraft.world.chunk.ChunkSection sec = sections[sectionIndex];
                     if (sec == null || sec.isEmpty()) continue;
-                    for (BlockPos p : BlockPos.iterate(new BlockPos(cx*16, sy*16, cz*16), new BlockPos(cx*16+15, sy*16+15, cz*16+15))) {
+                    int sectionY = bottomY + (sectionIndex << 4);
+                    for (BlockPos p : BlockPos.iterate(new BlockPos(cx*16, sectionY, cz*16), new BlockPos(cx*16+15, sectionY+15, cz*16+15))) {
                         var b = mc.world.getBlockState(p).getBlock();
                         if (STORAGE.contains(b)) { score += 3; blocks++; sig.append('C'); }
                         else if (REDSTONE.contains(b)) { score += 2; blocks++; sig.append('R'); }
