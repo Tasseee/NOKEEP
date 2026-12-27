@@ -28,9 +28,17 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.Click;
+import net.minecraft.text.Text;
+import net.minecraft.client.render.RenderTickCounter;
+import net.minecraft.client.render.Camera;
+import net.minecraft.sound.SoundCategory;
+import net.minecraft.util.Identifier;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.sound.PositionedSoundInstance;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerEntity;
@@ -54,7 +62,6 @@ public class NokeppClient implements ClientModInitializer {
     public SusChunkFinder susChunk = new SusChunkFinder();
     public AntiVanish antiVanish = new AntiVanish();
     public StaffList staffList = new StaffList();
-    private int width, height;
     public ClickGui gui;
     public KeyBinding menuKey, freecamKey, slowSwingKey, freeLookKey;
     public boolean freecam = false, slowSwing = false, freeLook = false;
@@ -72,17 +79,18 @@ public class NokeppClient implements ClientModInitializer {
         modules.add(new PlayerEsp());
         modules.add(new EntityEsp());
         modules.add(new BlockEsp());
+        KeyBinding.Category category = KeyBinding.Category.create(Identifier.of("nokepp", "general"));
         modules.add(susChunk);
         modules.add(antiVanish);
         modules.add(staffList);
         menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.nokepp.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, "category.nokepp"));
+                "key.nokepp.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, category));
         freecamKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.nokepp.freecam", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F7, "category.nokepp"));
+                "key.nokepp.freecam", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F7, category));
         slowSwingKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.nokepp.slowswing", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, "category.nokepp"));
+                "key.nokepp.slowswing", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, category));
         freeLookKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.nokepp.freelook", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_V, "category.nokepp"));
+                "key.nokepp.freelook", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_V, category));
         ClientTickEvents.END_CLIENT_TICK.register(c -> {
             while (menuKey.wasPressed()) { if (gui == null) gui = new ClickGui(); mc.setScreen(gui); }
             while (freecamKey.wasPressed()) freecam = !freecam;
@@ -103,17 +111,17 @@ public class NokeppClient implements ClientModInitializer {
     }
 
     // ---------- Rendering ----------
-    private void render(DrawContext ctx, int tick) {
+    private void render(DrawContext ctx, RenderTickCounter tickCounter) {
         if (mc.player == null || mc.world == null) return;
-        width = ctx.getScaledWindowWidth(); height = ctx.getScaledWindowHeight();
+        int tick = (int) (mc.world.getTime() & 0x7FFFFFFF);
         for (Module m : modules) if (m.enabled && m.hud) m.render(ctx, tick);
         // Staff-Liste: eigenständig, unabhängig von den Module-Flags (auch wenn sie im Menü aus ist)
         staffList.render(ctx, tick);
         // HUD: Client-Name + aktive Module
         int y = 4;
-        ctx.getTextRenderer().drawWithShadow("§f§l" + NAME + " §7v1.2", 4, y, 0xFFFFFF); y += 12;
+        ctx.drawTextWithShadow(mc.textRenderer,"§f§l" + NAME + " §7v1.2", 4, y, 0xFFFFFF); y += 12;
         for (Module m : modules) if (m.enabled) {
-            ctx.getTextRenderer().drawWithShadow(" §8» §f" + m.name, 4, y, 0xFFFFFF); y += 11;
+            ctx.drawTextWithShadow(mc.textRenderer," §8» §f" + m.name, 4, y, 0xFFFFFF); y += 11;
         }
         // Status: aktive Visuels
         List<String> vis = new ArrayList<>();
@@ -124,72 +132,80 @@ public class NokeppClient implements ClientModInitializer {
         if (config.visuals.smoothTracers) vis.add("SmoothTracers");
         if (config.visuals.outline) vis.add("Outline");
         if (!vis.isEmpty()) {
-            ctx.getTextRenderer().drawWithShadow("§7" + String.join(" §8| §7", vis), 4, y, 0xFFFFFF);
+            ctx.drawTextWithShadow(mc.textRenderer,"§7" + String.join(" §8| §7", vis), 4, y, 0xFFFFFF);
         }
         // Animiertes Watermark: Oben mittig, Farbverlauf wandert
         if (config.visuals.watermark) {
             String text = NAME + " v1.2";
-            int w = ctx.getTextRenderer().getWidth(text);
+            int w = mc.textRenderer.getWidth(text);
             int wx = (width - w) / 2, wy = 4;
-            int base = themeColor();
+            int base = config.themeColor();
             float t = (float)(Math.sin(tick * 0.06) + 1) / 2;
             int col = blend(base, 0xFFFFFFFF, t * 0.6f);
             ctx.fill(wx - 4, wy - 2, wx + w + 4, wy + 11, 0x60000000);
-            ctx.getTextRenderer().drawWithShadow(text, wx, wy, col);
+            ctx.drawTextWithShadow(mc.textRenderer,text, wx, wy, col);
         }
         // Eigener animierter Crosshair: pulsierende Arme + Theme-Akzent
         if (config.visuals.crosshair) {
             int cx = width / 2, cy = height / 2;
             float pulse = (float)(Math.sin(tick * 0.15) + 1) / 2;
             int gap = 3 + (int)(pulse * 2);
-            int col = themeColor();
+            int col = config.themeColor();
             ctx.fill(cx - gap - 4, cy, cx - gap, cy + 1, col);
             ctx.fill(cx + gap, cy, cx + gap + 4, cy + 1, col);
             ctx.fill(cx, cy - gap - 4, cx + 1, cy - gap, col);
             ctx.fill(cx, cy + gap, cx + 1, cy + gap + 4, col);
             ctx.fill(cx, cy, cx + 1, cy + 1, col);
         }
-        // 3D-Shrink: abgebaute Blöcke schrumpfen animiert zur Mitte (wie bei aktuellen Clients)
-        if (config.visuals.shrink3d && mc.world != null && mc.gameRenderer.getCamera().getWorldToScreen() != null) {
-            var cam = mc.gameRenderer.getCamera();
-            var pose = ctx.getMatrices().peek().getPositionMatrix();
-            var matrices = ctx.getMatrices();
+        // Shrink-Indikator in Bildschirmkoordinaten (HUD-Matrix ist 2D).
+        if (config.visuals.shrink3d && mc.world != null) {
             Iterator<Map.Entry<BlockPos, Long>> it = shrink.entrySet().iterator();
             while (it.hasNext()) {
-                Map.Entry<BlockPos, Long> en = it.next();
-                long age = mc.world.getTime() - en.getValue();
+                Map.Entry<BlockPos, Long> entry = it.next();
+                long age = mc.world.getTime() - entry.getValue();
                 if (age > config.visuals.shrinkTicks) { it.remove(); continue; }
-                float t = age / (float)config.visuals.shrinkTicks;
-                float s = 1f - t; // schrumpft auf 0
-                if (s <= 0.05f) { it.remove(); continue; }
-                BlockPos p = en.getKey();
-                double dx = p.getX() + 0.5 - cam.getCameraPos().x;
-                double dy = p.getY() + 0.5 - cam.getCameraPos().y;
-                double dz = p.getZ() + 0.5 - cam.getCameraPos().z;
-                if (dx*dx + dy*dy + dz*dz > 256*256) continue;
-                matrices.push();
-                matrices.translate(p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5);
-                matrices.scale(s, s, s);
-                matrices.translate(-0.5, -0.5, -0.5);
-                var bs = mc.world.getBlockState(p);
-                var model = mc.getBlockRenderer().getBlockModel(bs);
-                mc.getBlockRenderer().renderBlock(bs, p, mc.world, mc.gameRenderer.getLightmapTextureManager(),
-                        net.minecraft.client.render.model.BlockModelPart, matrices, pose, net.minecraft.client.render.RenderLayer.getEntitySolid(bs.getMaterial()),
-                        mc.world.getChunkManager().getChunk(p).getLightmapTextureCoords(mc.world.getLightmapTextureManager(), p.getX(), p.getZ()),
-                        net.minecraft.util.math.BlockPos.ORIGIN, model, bs, mc.world, mc.getBlockRenderer().getBlockLodModel(bs), true);
-                matrices.pop();
+                float progress = age / (float) Math.max(1, config.visuals.shrinkTicks);
+                int size = Math.max(1, Math.round(7.0f * (1.0f - progress)));
+                Vec3d screen = projectToScreen(entry.getKey().toCenterPos());
+                if (Double.isFinite(screen.x) && Double.isFinite(screen.y)) {
+                    ctx.fill((int) screen.x - size, (int) screen.y - size,
+                            (int) screen.x + size, (int) screen.y + size,
+                            (config.themeColor() & 0x00FFFFFF) | 0x90000000);
+                }
             }
         }
         // Hit-Shake: kurzer Puls-Rand beim Treffer
         if (config.visuals.hitShake && hitPulse > 0) {
             int a = (int)(hitPulse * 90);
             int col = (a << 24) | 0xFF2222;
-            ctx.fill(0, 0, width, 3, col); ctx.fill(0, height - 3, width, height, col);
-            ctx.fill(0, 0, 3, height, col); ctx.fill(width - 3, 0, width, height, col);
+            int screenWidth = mc.getWindow().getScaledWidth();
+            int screenHeight = mc.getWindow().getScaledHeight();
+            ctx.fill(0, 0, screenWidth, 3, col); ctx.fill(0, screenHeight - 3, screenWidth, screenHeight, col);
+            ctx.fill(0, 0, 3, screenHeight, col); ctx.fill(screenWidth - 3, 0, screenWidth, screenHeight, col);
             hitPulse--;
         }
     }
     private int hitPulse = 0;
+    private Vec3d projectToScreen(Vec3d worldPos) {
+        Camera camera = mc.gameRenderer.getCamera();
+        Vec3d cameraPos = camera.getCameraPos();
+        Vector3f cameraSpace = new Vector3f(
+                (float) (worldPos.x - cameraPos.x),
+                (float) (worldPos.y - cameraPos.y),
+                (float) (worldPos.z - cameraPos.z));
+        new Quaternionf(camera.getRotation()).conjugate().transform(cameraSpace);
+        Vector4f clip = new Vector4f(cameraSpace, 1.0f);
+        mc.gameRenderer.getBasicProjectionMatrix(70.0f).transform(clip);
+        if (clip.w <= 0.001f) return new Vec3d(Double.NaN, Double.NaN, Double.NaN);
+        double ndcX = clip.x / clip.w, ndcY = clip.y / clip.w;
+        double sx = (ndcX * 0.5 + 0.5) * mc.getWindow().getScaledWidth();
+        double sy = (0.5 - ndcY * 0.5) * mc.getWindow().getScaledHeight();
+        return new Vec3d(sx, sy, clip.z / clip.w);
+    }
+    private int blend(int a, int b, float t) {
+        int ar=(a>>>16)&255, ag=(a>>>8)&255, ab=a&255, br=(b>>>16)&255, bg=(b>>>8)&255, bb=b&255;
+        return ((int)(ar+(br-ar)*t)<<16) | ((int)(ag+(bg-ag)*t)<<8) | (int)(ab+(bb-ab)*t);
+    }
     public void onHit() { if (config.visuals.hitShake) hitPulse = 8; }
 
     // ---------- Config ----------
@@ -268,11 +284,11 @@ public class NokeppClient implements ClientModInitializer {
         }
         // Theme-Akzente: 0 = Blau, 1 = Violett, 2 = Cyan, 3 = Grün, 4 = Orange
         public static final int[] THEMES = {0xFF3B82F6, 0xFF8B5CF6, 0xFF06B6D4, 0xFF22C55E, 0xFFF97316};
-        public int themeColor() { return THEMES[config.visuals.theme % THEMES.length]; }
+        public int themeColor() { return THEMES[Math.floorMod(visuals.theme, Config.THEMES.length)]; }
     }
 
     // ---------- Modul-Basis ----------
-    public abstract static class Module {
+    public abstract class Module {
         public final String name; public boolean enabled = true; public boolean hud = true;
         protected Module(String name) { this.name = name; }
         public abstract void render(DrawContext ctx, int tick);
@@ -289,7 +305,17 @@ public class NokeppClient implements ClientModInitializer {
             return ((int)(ar+(br-ar)*t)<<16) | ((int)(ag+(bg-ag)*t)<<8) | (int)(ab+(bb-ab)*t);
         }
         protected void line(DrawContext ctx, int x1, int y1, int x2, int y2, int color) {
-            ctx.line(x1, y1, x2, y2, color, config.esp.lineWidth);
+            int dx = Math.abs(x2 - x1), sx = x1 < x2 ? 1 : -1;
+            int dy = -Math.abs(y2 - y1), sy = y1 < y2 ? 1 : -1;
+            int err = dx + dy;
+            int radius = Math.max(0, config.esp.lineWidth - 1) / 2;
+            while (true) {
+                ctx.fill(x1 - radius, y1 - radius, x1 + radius + 1, y1 + radius + 1, color);
+                if (x1 == x2 && y1 == y2) break;
+                int e2 = 2 * err;
+                if (e2 >= dy) { err += dy; x1 += sx; }
+                if (e2 <= dx) { err += dx; y1 += sy; }
+            }
         }
         // Eckakzente: nur 2px-Ecken, sieht schärfer aus als volle Box
         protected void corners(DrawContext ctx, BlockPos p, double w, double h, double d, int color) {
@@ -297,7 +323,7 @@ public class NokeppClient implements ClientModInitializer {
             double[][] pts = new double[8][2];
             int i = 0;
             for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) for (int dz = 0; dz <= 1; dz++) {
-                var v = cam.getWorldToScreen().apply(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
+                var v = projectToScreen(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
                 pts[i][0] = v.x; pts[i][1] = v.y; i++;
             }
             int[][] edges = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
@@ -315,7 +341,7 @@ public class NokeppClient implements ClientModInitializer {
             var cam = mc.gameRenderer.getCamera();
             double[] c = new double[16]; int i = 0;
             for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) for (int dz = 0; dz <= 1; dz++) {
-                var v = cam.getWorldToScreen().apply(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
+                var v = projectToScreen(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
                 c[i++] = v.x; c[i++] = v.y;
             }
             int[][] edges = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
@@ -328,7 +354,7 @@ public class NokeppClient implements ClientModInitializer {
             double[][] pts = new double[8][2];
             int i = 0;
             for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) for (int dz = 0; dz <= 1; dz++) {
-                var v = cam.getWorldToScreen().apply(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
+                var v = projectToScreen(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
                 pts[i][0] = v.x; pts[i][1] = v.y; i++;
             }
             int[][] edges = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
@@ -343,12 +369,12 @@ public class NokeppClient implements ClientModInitializer {
         }
         protected void label(DrawContext ctx, String text, int x, int y, int color) {
             if (config.visuals.pillLabels) {
-                int w = ctx.getTextRenderer().getWidth(text);
+                int w = mc.textRenderer.getWidth(text);
                 ctx.fill(x - 2, y - 1, x + w + 2, y + 9, 0x70000000);
             }
-            ctx.getTextRenderer().drawWithShadow(text, x, y, color);
+            ctx.drawTextWithShadow(mc.textRenderer,text, x, y, color);
         }
-        protected Vec3d screenOf(Vec3d pos) { return mc.gameRenderer.getCamera().getWorldToScreen().apply(pos); }
+        protected Vec3d screenOf(Vec3d pos) { return projectToScreen(pos); }
         // Tiefen-Fade: Alpha sinkt mit der Entfernung, damit nahes ESP dominant wirkt
         protected int depthFade(int color, double dist) {
             if (!config.visuals.depthFade) return color;
@@ -377,7 +403,7 @@ public class NokeppClient implements ClientModInitializer {
             int[] xs = new int[4], ys = new int[4];
             int i = 0;
             for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) {
-                var v = cam.getWorldToScreen().apply(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()));
+                var v = projectToScreen(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()));
                 xs[i] = (int)v.x; ys[i] = (int)v.y; i++;
             }
             int minX = Math.min(xs[0], Math.min(xs[1], Math.min(xs[2], xs[3])));
@@ -396,14 +422,14 @@ public class NokeppClient implements ClientModInitializer {
             int color = animColor(config.colors.player, tick);
             for (Entity e : mc.world.getEntities()) {
                 if (!(e instanceof PlayerEntity p) || p == mc.player) continue;
-                var pos = e.getLerpedPos(mc.getTickDelta());
+                var pos = e.getLerpedPos(mc.getRenderTickCounter().getTickProgress(false));
                 var top = screenOf(pos.add(0, e.getHeight() + 0.3, 0));
                 double dist = mc.player.distanceTo(e);
                 int col = depthFade(color, dist);
                 if (config.visuals.glow) glowFill(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col);
                 if (config.esp.boxes) { box(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col); outlineBox(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col); }
                 if (config.esp.lines) {
-                    var ps = screenOf(mc.player.getLerpedPos(mc.getTickDelta()).add(0, 1.4, 0));
+                    var ps = screenOf(mc.player.getLerpedPos(mc.getRenderTickCounter().getTickProgress(false)).add(0, 1.4, 0));
                     curveLine(ctx, (int)ps.x, (int)ps.y, (int)top.x, (int)top.y, col);
                 }
                 if (config.esp.names) label(ctx, p.getName().getString(), (int)top.x - 10, (int)top.y - 10, col);
@@ -426,7 +452,7 @@ public class NokeppClient implements ClientModInitializer {
             for (Entity e : mc.world.getEntities()) {
                 if (e instanceof PlayerEntity || e.isPlayer() || e == mc.player) continue;
                 if (!e.isAlive() || e.distanceTo(mc.player) > 64) continue;
-                var pos = e.getLerpedPos(mc.getTickDelta());
+                var pos = e.getLerpedPos(mc.getRenderTickCounter().getTickProgress(false));
                 var top = screenOf(pos.add(0, e.getHeight() + 0.2, 0));
                 double dist = mc.player.distanceTo(e);
                 int col = depthFade(color, dist);
@@ -451,7 +477,7 @@ public class NokeppClient implements ClientModInitializer {
                 var sc = screenOf(p.toCenterPos());
                 if (config.esp.boxes) box(ctx, p, 1, 1, 1, color);
                 if (config.esp.lines && config.esp.distance) {
-                    var ps = screenOf(mc.player.getPos());
+                    var ps = screenOf(mc.player.getEntityPos());
                     line(ctx, (int)ps.x, (int)ps.y, (int)sc.x, (int)sc.y, color);
                 }
             }
@@ -512,7 +538,7 @@ public class NokeppClient implements ClientModInitializer {
             // Licht-/Block-Updates: helle Blöcke im Umkreis als Aktivität werten
             for (BlockPos p : BlockPos.iterate(mc.player.getBlockPos().add(-48, -24, -48), mc.player.getBlockPos().add(48, 24, 48))) {
                 var st = mc.world.getBlockState(p);
-                if (st.isLit()) lightUpdates.put(p, now);
+                if (st.contains(net.minecraft.state.property.Properties.LIT) && st.get(net.minecraft.state.property.Properties.LIT)) lightUpdates.put(p, now);
             }
             // Performance: alte Aktivitäts-/Licht-Einträge verwerfen, damit die Maps nicht wachsen
             activity.values().removeIf(t -> now - t > 200);
@@ -521,8 +547,9 @@ public class NokeppClient implements ClientModInitializer {
             ChunkPos pc = new ChunkPos(mc.player.getBlockPos());
             int r = config.sus.radiusChunks;
             for (int cx = pc.x - r; cx <= pc.x + r; cx++) for (int cz = pc.z - r; cz <= pc.z + r; cz++) {
+                if (!mc.world.getChunkManager().isChunkLoaded(cx, cz)) continue;
                 WorldChunk ch = mc.world.getChunk(cx, cz);
-                if (ch == null || !ch.isLoaded()) continue; // nur geladene Chunks
+                if (ch == null) continue;
                 int score = 0, blocks = 0;
                 StringBuilder sig = new StringBuilder();
                 // Performance: nur geladene Sektionen des Chunks scannen, kein volles 384-hohes Gitter
@@ -581,8 +608,8 @@ public class NokeppClient implements ClientModInitializer {
                 alerted.add(s.chunk);
                 mc.player.sendMessage(net.minecraft.text.Text.literal(
                         "§c[NOKEPP] §7Sus Chunk §f" + s.chunk.x + " §f| §f" + s.chunk.z + " §8(Score " + s.score + ", " + s.blocks + " Blöcke)"), false);
-                mc.world.playSound(mc.player, new BlockPos(s.chunk.x*16+8, 64, s.chunk.z*16+8),
-                        PositionedSoundInstance.master(SoundEvents.BLOCK_NOTE_BLOCK_PLING, 1.4f), 0.6f);
+                mc.world.playSound(mc.player, s.chunk.x * 16 + 8.0, 64.0, s.chunk.z * 16 + 8.0,
+                        SoundEvents.BLOCK_NOTE_BLOCK_PLING, SoundCategory.MASTER, 0.6f, 1.4f);
             }
         }
 
@@ -645,8 +672,8 @@ public class NokeppClient implements ClientModInitializer {
             // Rotations-Normalisierung: Sortierung + Spiegeln
             char[] a = s.toCharArray(); Arrays.sort(a);
             String r1 = new String(a);
-            char[] b = new String(a).reverse().toCharArray();
-            return r1 + "|" + new String(b);
+            String reversed = new StringBuilder(r1).reverse().toString();
+            return r1 + "|" + reversed;
         }
 
         public void render(DrawContext ctx, int tick) {
@@ -662,13 +689,13 @@ public class NokeppClient implements ClientModInitializer {
                     if (config.visuals.pulseOverlay) alpha += (int)((Math.sin(tick * 0.08) + 1) * 25); // Pulsieren
                     int fill = (color & 0xFFFFFF) | (Math.min(120, alpha) << 24);
                     var cam = mc.gameRenderer.getCamera();
-                    var v1 = cam.getWorldToScreen().apply(new Vec3d(s.chunk.x*16, 68, s.chunk.z*16));
-                    var v2 = cam.getWorldToScreen().apply(new Vec3d(s.chunk.x*16+16, 68, s.chunk.z*16+16));
+                    var v1 = projectToScreen(new Vec3d(s.chunk.x*16, 68, s.chunk.z*16));
+                    var v2 = projectToScreen(new Vec3d(s.chunk.x*16+16, 68, s.chunk.z*16+16));
                     ctx.fill((int)v1.x, (int)v1.y, (int)v2.x, (int)v2.y, fill);
                     box(ctx, new BlockPos(s.chunk.x*16, 60, s.chunk.z*16), 16, 8, 16, color);
                 }
                 if (config.esp.lines) {
-                    var ps = screenOf(mc.player.getPos());
+                    var ps = screenOf(mc.player.getEntityPos());
                     line(ctx, (int)ps.x, (int)ps.y, (int)screen.x, (int)screen.y, color);
                 }
                 String tag = s.doubled ? "DOPP " : (s.fleeting ? "FLÜCHTIG " : "SUS ");
@@ -677,7 +704,7 @@ public class NokeppClient implements ClientModInitializer {
             }
         }
         private int scoreColor(int score) {
-            int t = Math.min(1, score / 12f);
+            float t = Math.min(1.0f, score / 12.0f);
             return blend(0xFF22C55E, config.colors.sus, t);
         }
     }
@@ -696,7 +723,7 @@ public class NokeppClient implements ClientModInitializer {
             // 1) Invisible-Entity-Erkennung: Spieler mit Unsichtbarkeitseffekt oder unsichtbar für uns
             for (PlayerEntity p : mc.world.getPlayers()) {
                 if (p == mc.player) continue;
-                if (p.isInvisible() || p.isInvisibleTo(mc.player)) vanished.put(p.getName().getString(), p.getPos());
+                if (p.isInvisible() || p.isInvisibleTo(mc.player)) vanished.put(p.getName().getString(), p.getEntityPos());
             }
             // 2) Tab-Abgleich: im Client vorhanden, aber nicht in der Tab-Liste -> vanished
             for (PlayerEntity p : mc.world.getPlayers()) {
@@ -704,15 +731,15 @@ public class NokeppClient implements ClientModInitializer {
                 boolean inTab = false;
                 if (mc.getNetworkHandler() != null) for (var entry : mc.getNetworkHandler().getPlayerList())
                     if (entry.getProfile().getName().equals(p.getName().getString())) { inTab = true; break; }
-                if (!inTab) vanished.put(p.getName().getString(), p.getPos());
+                if (!inTab) vanished.put(p.getName().getString(), p.getEntityPos());
             }
             // 3) Staff-Live-Alert: neuer vanished Spieler in der Nähe -> Chat + Sound
             if (config.antiVanish.alert) for (String n : vanished.keySet()) {
                 if (alerted.contains(n)) continue;
                 alerted.add(n);
                 mc.player.sendMessage(net.minecraft.text.Text.literal("§5[NOKEPP] §7Vanish erkannt: §f" + n), false);
-                mc.world.playSound(mc.player, mc.player.getBlockPos(),
-                        PositionedSoundInstance.master(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.2f), 0.5f);
+                mc.world.playSound(mc.player, mc.player.getX(), mc.player.getY(), mc.player.getZ(),
+                        SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, SoundCategory.MASTER, 0.5f, 1.2f);
             }
             if (alerted.size() > 64) alerted.clear();
         }
@@ -773,12 +800,12 @@ public class NokeppClient implements ClientModInitializer {
             if (!config.staff.visible || entries.isEmpty()) return;
             int w = 90, h = 12 + entries.size() * 11;
             ctx.fill(x, y, x + w, y + h, 0x90101018);
-            ctx.fill(x, y, x + w, y + 2, themeColor());
-            ctx.getTextRenderer().drawWithShadow("§f§lStaff", x + 4, y + 4, 0xFFFFFF);
+            ctx.fill(x, y, x + w, y + 2, config.themeColor());
+            ctx.drawTextWithShadow(mc.textRenderer,"§f§lStaff", x + 4, y + 4, 0xFFFFFF);
             int ty = y + 15;
             for (String[] e : entries) {
                 int col = RANK_COLORS[rankIndex(e[1]) % RANK_COLORS.length];
-                ctx.getTextRenderer().drawWithShadow("§7" + e[1] + " §8» §f" + e[0], x + 4, ty, col);
+                ctx.drawTextWithShadow(mc.textRenderer,"§7" + e[1] + " §8» §f" + e[0], x + 4, ty, col);
                 ty += 11;
             }
         }
@@ -801,7 +828,7 @@ public class NokeppClient implements ClientModInitializer {
         private static class Panel { Module m; int x, y; boolean drag, open; int ox, oy; }
         private final List<Panel> panels = new ArrayList<>();
         private static final String[] ANIMS = {"pulse", "rainbow", "fade", "off"};
-        public ClickGui() { super(NAME + " Menü"); int x = 20;
+        public ClickGui() { super(Text.literal(NAME + " Menü")); int x = 20;
             for (Module m : modules) { Panel p = new Panel(); p.m = m; p.x = x; p.y = 20; panels.add(p); x += 130; } }
         protected void init() { super.init(); }
         public void render(DrawContext ctx, int mx, int my, float dt) {
@@ -810,29 +837,31 @@ public class NokeppClient implements ClientModInitializer {
                 int h = p.open ? 150 : 24;
                 ctx.fill(p.x, p.y, p.x + 120, p.y + h, 0xDD101018);
                 ctx.fill(p.x, p.y, p.x + 120, p.y + 3, p.m.enabled ? 0xFF22C55E : 0xFFEF4444);
-                ctx.getTextRenderer().drawWithShadow(p.m.name, p.x + 4, p.y + 5, 0xFFFFFF);
-                ctx.getTextRenderer().drawWithShadow(p.m.enabled ? "AN" : "AUS", p.x + 4, p.y + 14, p.m.enabled ? 0xFF22C55E : 0xFFEF4444);
+                ctx.drawTextWithShadow(mc.textRenderer,p.m.name, p.x + 4, p.y + 5, 0xFFFFFF);
+                ctx.drawTextWithShadow(mc.textRenderer,p.m.enabled ? "AN" : "AUS", p.x + 4, p.y + 14, p.m.enabled ? 0xFF22C55E : 0xFFEF4444);
                 if (p.open) {
                     int y = p.y + 26;
-                    ctx.getTextRenderer().drawWithShadow("Animation: " + config.esp.animation, p.x + 4, y, 0xCCCCCC); y += 11;
-                    ctx.getTextRenderer().drawWithShadow("Linien: " + on(config.esp.lines), p.x + 4, y, 0xCCCCCC); y += 11;
-                    ctx.getTextRenderer().drawWithShadow("Boxen: " + on(config.esp.boxes), p.x + 4, y, 0xCCCCCC); y += 11;
-                    ctx.getTextRenderer().drawWithShadow("Namen: " + on(config.esp.names), p.x + 4, y, 0xCCCCCC); y += 11;
-                    ctx.getTextRenderer().drawWithShadow("Distanz: " + on(config.esp.distance), p.x + 4, y, 0xCCCCCC); y += 11;
-                    ctx.getTextRenderer().drawWithShadow("Outline: " + on(config.visuals.outline), p.x + 4, y, 0xCCCCCC); y += 11;
-                    ctx.getTextRenderer().drawWithShadow("Theme: " + (config.visuals.theme + 1) + "/" + THEMES.length, p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.drawTextWithShadow(mc.textRenderer,"Animation: " + config.esp.animation, p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.drawTextWithShadow(mc.textRenderer,"Linien: " + on(config.esp.lines), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.drawTextWithShadow(mc.textRenderer,"Boxen: " + on(config.esp.boxes), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.drawTextWithShadow(mc.textRenderer,"Namen: " + on(config.esp.names), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.drawTextWithShadow(mc.textRenderer,"Distanz: " + on(config.esp.distance), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.drawTextWithShadow(mc.textRenderer,"Outline: " + on(config.visuals.outline), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.drawTextWithShadow(mc.textRenderer,"Theme: " + (config.visuals.theme + 1) + "/" + Config.THEMES.length, p.x + 4, y, 0xCCCCCC); y += 11;
                     if (p.m == susChunk) {
-                        ctx.getTextRenderer().drawWithShadow("Radius: " + config.sus.radiusChunks + " Chunks", p.x + 4, y, 0xCCCCCC); y += 11;
-                        ctx.getTextRenderer().drawWithShadow("Min-Score: " + config.sus.minScore, p.x + 4, y, 0xCCCCCC); y += 11;
-                        ctx.getTextRenderer().drawWithShadow("Base-Alert: " + on(config.sus.baseAlert), p.x + 4, y, 0xCCCCCC); y += 11;
-                        ctx.getTextRenderer().drawWithShadow("Fake-Regeln: " + (config.sus.fakeHash?"H ":") + (config.sus.fakeRotate?"R ":") + (config.sus.fakeDistance?"D ":") + (config.sus.fakeStack?"S ":") + (config.sus.fakeHopper?"K ":") + (config.sus.fakeTime?"Z":""), p.x + 4, y, 0xCCCCCC);
+                        ctx.drawTextWithShadow(mc.textRenderer,"Radius: " + config.sus.radiusChunks + " Chunks", p.x + 4, y, 0xCCCCCC); y += 11;
+                        ctx.drawTextWithShadow(mc.textRenderer,"Min-Score: " + config.sus.minScore, p.x + 4, y, 0xCCCCCC); y += 11;
+                        ctx.drawTextWithShadow(mc.textRenderer,"Base-Alert: " + on(config.sus.baseAlert), p.x + 4, y, 0xCCCCCC); y += 11;
+                        String fakeRules = "Fake-Regeln: " + (config.sus.fakeHash ? "H " : "") + (config.sus.fakeRotate ? "R " : "") + (config.sus.fakeDistance ? "D " : "") + (config.sus.fakeStack ? "S " : "") + (config.sus.fakeHopper ? "K " : "") + (config.sus.fakeTime ? "Z" : "");
+                        ctx.drawTextWithShadow(mc.textRenderer, fakeRules, p.x + 4, y, 0xCCCCCC);
                     }
                 }
             }
-            ctx.getTextRenderer().drawWithShadow("Klick: aufklappen | Rechtsklick: an/aus | Ziehen: verschieben | ESC: schließen", 8, height - 14, 0xCCCCCC);
+            ctx.drawTextWithShadow(mc.textRenderer,"Klick: aufklappen | Rechtsklick: an/aus | Ziehen: verschieben | ESC: schließen", 8, height - 14, 0xCCCCCC);
         }
         private String on(boolean b) { return b ? "AN" : "AUS"; }
-        public boolean mouseClicked(double mx, double my, int btn) {
+        public boolean mouseClicked(Click click, boolean doubleClick) {
+            double mx = click.x(), my = click.y(); int btn = click.button();
             if (staffList.mouseClicked(mx, my, btn)) return true;
             for (Panel p : panels) if (mx >= p.x && mx <= p.x + 120 && my >= p.y && my <= p.y + (p.open ? 150 : 24)) {
                 if (btn == 1) { p.m.enabled = !p.m.enabled; saveConfig(); }
@@ -858,24 +887,25 @@ public class NokeppClient implements ClientModInitializer {
                             else if (my >= y + 33 && my < y + 44) { config.esp.names = !config.esp.names; }
                             else if (my >= y + 44 && my < y + 55) { config.esp.distance = !config.esp.distance; }
                             else if (my >= y + 55 && my < y + 66) { config.visuals.outline = !config.visuals.outline; }
-                            else if (my >= y + 66 && my < y + 77) { config.visuals.theme = (config.visuals.theme + 1) % THEMES.length; }
+                            else if (my >= y + 66 && my < y + 77) { config.visuals.theme = (config.visuals.theme + 1) % Config.THEMES.length; }
                         }
                         saveConfig();
                     }
                 }
                 p.drag = true; p.ox = (int)mx - p.x; p.oy = (int)my - p.y; return true;
             }
-            return super.mouseClicked(mx, my, btn);
+            return super.mouseClicked(click, doubleClick);
         }
-        public boolean mouseDragged(double mx, double my, int btn, double dx, double dy) {
+        public boolean mouseDragged(Click click, double dx, double dy) {
+            double mx = click.x(), my = click.y(); int btn = click.button();
             if (staffList.mouseDragged(mx, my, btn, dx, dy)) return true;
-            for (Panel p : panels) if (p.drag) { p.x = (int)mx - p.ox; p.y = (int)my - p.oy; }
-            return super.mouseDragged(mx, my, btn, dx, dy);
+            for (Panel p : panels) if (p.drag) { p.x += (int) dx; p.y += (int) dy; }
+            return super.mouseDragged(click, dx, dy);
         }
-        public boolean mouseReleased(double mx, double my, int btn) {
-            if (staffList.mouseReleased(mx, my, btn)) return true;
+        public boolean mouseReleased(Click click) {
+            if (staffList.mouseReleased(click.x(), click.y(), click.button())) return true;
             for (Panel p : panels) p.drag = false;
-            return super.mouseReleased(mx, my, btn);
+            return super.mouseReleased(click);
         }
         public void close() { saveConfig(); super.close(); }
     }
