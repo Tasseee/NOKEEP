@@ -1145,21 +1145,44 @@ public class NokeppClient implements ClientModInitializer {
     public class ClickGui extends Screen {
         private static class Panel { Module m; int x, y; boolean drag, open; int ox, oy; }
         private final List<Panel> panels = new ArrayList<>();
-        private static final String[] ANIMS = {"pulse", "rainbow", "fade", "off"};
-        public ClickGui() { super(Text.literal(NAME + " Menü")); int x = 20;
-            for (Module m : modules) { Panel p = new Panel(); p.m = m; p.x = x; p.y = 20; panels.add(p); x += 130; } }
+        private static final String[] ANIMS = {"pulse", "rainbow", "fade", "smooth", "off"};
+        public ClickGui() { super(Text.literal(NAME + " Menü"));
+            for (Module m : modules) {
+                Panel p = new Panel(); p.m = m;
+                p.x = 20 + (panels.size() % 4) * 126;
+                p.y = 20 + (panels.size() / 4) * 160;
+                panels.add(p);
+            }
+        }
         protected void init() { super.init(); }
         public void render(DrawContext ctx, int mx, int my, float dt) {
             ctx.fill(0, 0, width, height, 0x90000000);
             for (Panel p : panels) {
                 int h = p.open ? 150 : 24;
-                ctx.fill(p.x, p.y, p.x + 120, p.y + h, 0xDD101018);
-                ctx.fill(p.x, p.y, p.x + 120, p.y + 3, p.m.enabled ? 0xFF22C55E : 0xFFEF4444);
-                ctx.drawTextWithShadow(mc.textRenderer,p.m.name, p.x + 4, p.y + 5, 0xFFFFFF);
-                ctx.drawTextWithShadow(mc.textRenderer,p.m.enabled ? "AN" : "AUS", p.x + 4, p.y + 14, p.m.enabled ? 0xFF22C55E : 0xFFEF4444);
-                if (p.open) {
+                RenderUtils.panel(ctx, p.x, p.y, 120, h, p.m.enabled ? config.themeColor() : 0xFF4B5563);
+                ctx.drawTextWithShadow(mc.textRenderer, p.m.name, p.x + 4, p.y + 5, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(mc.textRenderer, p.m.enabled ? "AN" : "AUS", p.x + 4, p.y + 14,
+                        p.m.enabled ? 0xFF22C55E : 0xFFEF4444);
+                if (p.open && p.m == fxModule) {
                     int y = p.y + 26;
-                    ctx.drawTextWithShadow(mc.textRenderer,"Animation: " + config.esp.animation, p.x + 4, y, 0xCCCCCC); y += 11;
+                    String[] rows = {
+                            "Kill-Animation: " + on(config.visuals.killEffects),
+                            "Hit-Partikel: " + on(config.fx.hitParticles),
+                            "Hit-Marker: " + on(config.fx.hitMarker),
+                            "Schadenszahlen: " + on(config.fx.damageNumbers),
+                            "Target-HUD: " + on(config.fx.targetHud),
+                            "Jump-Circle: " + on(config.fx.jumpCircle),
+                            "Trail: " + on(config.fx.trail),
+                            "China-Hat: " + on(config.fx.chinaHat),
+                            "Radar: " + on(config.fx.radar)
+                    };
+                    for (String row : rows) {
+                        ctx.drawTextWithShadow(mc.textRenderer, row, p.x + 6, y, 0xFFCCCCCC);
+                        y += 11;
+                    }
+                } else if (p.open) {
+                    int y = p.y + 26;
+                    ctx.drawTextWithShadow(mc.textRenderer,"Animation: " + config.esp.animation, p.x + 4, y, 0xFFCCCCCC); y += 11;
                     ctx.drawTextWithShadow(mc.textRenderer,"Linien: " + on(config.esp.lines), p.x + 4, y, 0xCCCCCC); y += 11;
                     ctx.drawTextWithShadow(mc.textRenderer,"Boxen: " + on(config.esp.boxes), p.x + 4, y, 0xCCCCCC); y += 11;
                     ctx.drawTextWithShadow(mc.textRenderer,"Namen: " + on(config.esp.names), p.x + 4, y, 0xCCCCCC); y += 11;
@@ -1188,7 +1211,21 @@ public class NokeppClient implements ClientModInitializer {
                     if (my < p.y + 24) p.open = !p.open;
                     else {
                         int y = p.y + 26;
-                        if (p.m == susChunk) {
+                        if (p.m == fxModule) {
+                            int row = my >= y ? (int) ((my - y) / 11) : -1;
+                            switch (row) {
+                                case 0 -> config.visuals.killEffects = !config.visuals.killEffects;
+                                case 1 -> config.fx.hitParticles = !config.fx.hitParticles;
+                                case 2 -> config.fx.hitMarker = !config.fx.hitMarker;
+                                case 3 -> config.fx.damageNumbers = !config.fx.damageNumbers;
+                                case 4 -> config.fx.targetHud = !config.fx.targetHud;
+                                case 5 -> config.fx.jumpCircle = !config.fx.jumpCircle;
+                                case 6 -> config.fx.trail = !config.fx.trail;
+                                case 7 -> config.fx.chinaHat = !config.fx.chinaHat;
+                                case 8 -> config.fx.radar = !config.fx.radar;
+                                default -> { }
+                            }
+                        } else if (p.m == susChunk) {
                             if (my >= y && my < y + 11) { config.sus.radiusChunks = (config.sus.radiusChunks % 16) + 1; }
                             else if (my >= y + 11 && my < y + 22) { config.sus.minScore = (config.sus.minScore % 10) + 1; }
                             else if (my >= y + 22 && my < y + 33) { config.sus.baseAlert = !config.sus.baseAlert; }
