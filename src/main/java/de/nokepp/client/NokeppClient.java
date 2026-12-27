@@ -182,6 +182,13 @@ public class NokeppClient implements ClientModInitializer {
         }
     }
     private int hitPulse = 0;
+    private int blend(int a, int b, float t) {
+        int ar = (a >>> 16) & 255, ag = (a >>> 8) & 255, ab = a & 255;
+        int br = (b >>> 16) & 255, bg = (b >>> 8) & 255, bb = b & 255;
+        return ((int)(ar + (br - ar) * t) << 16)
+                | ((int)(ag + (bg - ag) * t) << 8)
+                | (int)(ab + (bb - ab) * t);
+    }
     public void onHit() { if (config.visuals.hitShake) hitPulse = 8; }
 
     // ---------- Config ----------
@@ -251,7 +258,7 @@ public class NokeppClient implements ClientModInitializer {
     }
 
     // ---------- Modul-Basis ----------
-    public abstract static class Module {
+    public abstract class Module {
         public final String name; public boolean enabled = true; public boolean hud = true;
         protected Module(String name) { this.name = name; }
         public abstract void render(DrawContext ctx, int tick);
