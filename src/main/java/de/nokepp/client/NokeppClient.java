@@ -1,0 +1,721 @@
+/*
+ * NOKEPP CLIENT — Fabric Mod, Java 1.21.x
+ * Build: Fabric (Loader + Fabric API), Mod-ID "nokepp", Main: de.nokepp.client.NokeppClient
+ * Menü: Rechts-Shift (umbelegbar). Config: .minecraft/config/nokepp.json (Auto-Save alle 30s)
+ *
+ * Module:
+ *  - Player ESP   (Eckakzent-Boxen + Outline, Health-Bar, Pill-Namen, Distanz, Bézier-Tracer)
+ *  - Entity ESP   (Boxen, Pill-Namen, Distanz)
+ *  - Block ESP    (Lager-/Redstone-/Deko-Blöcke, respektiert Fake-Filter)
+ *  - Sus Chunk Finder (Kern): Scan geladener Chunks, Score-Färbung, pulsierendes Chunk-Overlay,
+ *    Anticheat-Fallback (Player-Activity + Licht-/Block-Updates),
+ *    Fake-Filter: Layout-Hash, Rotation, 50-Block-Regel, Doppelbasis (Fake über Echt),
+ *    Hopper-Richtung, Zeit-Verdacht ("FLÜCHTIG"),
+ *    Base-Alert: neuer Sus-Chunk -> Chat + Sound. Fakes werden nie angezeigt.
+ *  - Freecam, Slow Swing, Swing-Animation, Free-Look durch Blöcke
+ *
+ * Visuels: Glow/Chams, Smooth-Tracer, Tiefen-Fade, animierter Crosshair, Hit-Shake,
+ *          Outline-Boxen, Pill-Labels, animiertes Watermark, pulsierendes Overlay, Themes,
+ *          3D-Shrink: abgebaute Blöcke schrumpfen animiert zur Mitte.
+ */
+package de.nokepp.client;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.sound.PositionedSoundInstance;
+import net.minecraft.client.util.InputUtil;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.sound.SoundEvents;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.ChunkPos;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.chunk.WorldChunk;
+import org.lwjgl.glfw.GLFW;
+
+import java.io.File;
+import java.nio.file.Files;
+import java.util.*;
+
+public class NokeppClient implements ClientModInitializer {
+    public static final String NAME = "NOKEPP";
+    public static NokeppClient INSTANCE;
+    public final MinecraftClient mc = MinecraftClient.getInstance();
+    public final List<Module> modules = new ArrayList<>();
+    public Config config = new Config();
+    public SusChunkFinder susChunk = new SusChunkFinder();
+    public ClickGui gui;
+    public KeyBinding menuKey, freecamKey, slowSwingKey, freeLookKey;
+    public boolean freecam = false, slowSwing = false, freeLook = false;
+    // 3D-Shrink: Blockposition -> Start-Tick des Schrumpfens
+    public final Map<BlockPos, Long> shrink = new HashMap<>();
+    private BlockPos lastMine = null;
+    private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
+    private final File configFile = new File("config", "nokepp.json");
+    private int autoSaveTimer = 0;
+
+    @Override
+    public void onInitializeClient() {
+        INSTANCE = this;
+        loadConfig();
+        modules.add(new PlayerEsp());
+        modules.add(new EntityEsp());
+        modules.add(new BlockEsp());
+        modules.add(susChunk);
+        menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.nokepp.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, "category.nokepp"));
+        freecamKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.nokepp.freecam", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F7, "category.nokepp"));
+        slowSwingKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.nokepp.slowswing", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_G, "category.nokepp"));
+        freeLookKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.nokepp.freelook", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_V, "category.nokepp"));
+        ClientTickEvents.END_CLIENT_TICK.register(c -> {
+            while (menuKey.wasPressed()) { if (gui == null) gui = new ClickGui(); mc.setScreen(gui); }
+            while (freecamKey.wasPressed()) freecam = !freecam;
+            while (slowSwingKey.wasPressed()) slowSwing = !slowSwing;
+            while (freeLookKey.wasPressed()) freeLook = !freeLook;
+            susChunk.tick();
+            // Abbau-Erkennung: Block unter dem Spieler verschwindet -> Shrink-Animation starten
+            if (mc.player != null && mc.world != null && lastMine != null) {
+                if (mc.world.getBlockState(lastMine).isAir()) shrink.put(lastMine, mc.world.getTime());
+            }
+            lastMine = mc.player != null ? mc.player.getBlockPos().down() : null;
+            // Auto-Speichern: alle 30 Sekunden (600 Ticks)
+            if (++autoSaveTimer >= 600) { autoSaveTimer = 0; saveConfig(); }
+        });
+        HudRenderCallback.EVENT.register(this::render);
+    }
+
+    // ---------- Rendering ----------
+    private void render(DrawContext ctx, int tick) {
+        if (mc.player == null || mc.world == null) return;
+        for (Module m : modules) if (m.enabled && m.hud) m.render(ctx, tick);
+        // HUD: Client-Name + aktive Module
+        int y = 4;
+        ctx.getTextRenderer().drawWithShadow("§f§l" + NAME + " §7v1.2", 4, y, 0xFFFFFF); y += 12;
+        for (Module m : modules) if (m.enabled) {
+            ctx.getTextRenderer().drawWithShadow(" §8» §f" + m.name, 4, y, 0xFFFFFF); y += 11;
+        }
+        // Status: aktive Visuels
+        List<String> vis = new ArrayList<>();
+        if (freecam) vis.add("Freecam");
+        if (slowSwing) vis.add("SlowSwing");
+        if (freeLook) vis.add("FreeLook");
+        if (config.visuals.glow) vis.add("Glow");
+        if (config.visuals.smoothTracers) vis.add("SmoothTracers");
+        if (config.visuals.outline) vis.add("Outline");
+        if (!vis.isEmpty()) {
+            ctx.getTextRenderer().drawWithShadow("§7" + String.join(" §8| §7", vis), 4, y, 0xFFFFFF);
+        }
+        // Animiertes Watermark: Oben mittig, Farbverlauf wandert
+        if (config.visuals.watermark) {
+            String text = NAME + " v1.2";
+            int w = ctx.getTextRenderer().getWidth(text);
+            int wx = (width - w) / 2, wy = 4;
+            int base = themeColor();
+            float t = (float)(Math.sin(tick * 0.06) + 1) / 2;
+            int col = blend(base, 0xFFFFFFFF, t * 0.6f);
+            ctx.fill(wx - 4, wy - 2, wx + w + 4, wy + 11, 0x60000000);
+            ctx.getTextRenderer().drawWithShadow(text, wx, wy, col);
+        }
+        // Eigener animierter Crosshair: pulsierende Arme + Theme-Akzent
+        if (config.visuals.crosshair) {
+            int cx = width / 2, cy = height / 2;
+            float pulse = (float)(Math.sin(tick * 0.15) + 1) / 2;
+            int gap = 3 + (int)(pulse * 2);
+            int col = themeColor();
+            ctx.fill(cx - gap - 4, cy, cx - gap, cy + 1, col);
+            ctx.fill(cx + gap, cy, cx + gap + 4, cy + 1, col);
+            ctx.fill(cx, cy - gap - 4, cx + 1, cy - gap, col);
+            ctx.fill(cx, cy + gap, cx + 1, cy + gap + 4, col);
+            ctx.fill(cx, cy, cx + 1, cy + 1, col);
+        }
+        // 3D-Shrink: abgebaute Blöcke schrumpfen animiert zur Mitte (wie bei aktuellen Clients)
+        if (config.visuals.shrink3d && mc.world != null) {
+            var cam = mc.gameRenderer.getCamera();
+            var pose = ctx.getMatrices().peek().getPositionMatrix();
+            var matrices = ctx.getMatrices();
+            Iterator<Map.Entry<BlockPos, Long>> it = shrink.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<BlockPos, Long> en = it.next();
+                long age = mc.world.getTime() - en.getValue();
+                if (age > config.visuals.shrinkTicks) { it.remove(); continue; }
+                float t = age / (float)config.visuals.shrinkTicks;
+                float s = 1f - t; // schrumpft auf 0
+                if (s <= 0.05f) { it.remove(); continue; }
+                BlockPos p = en.getKey();
+                double dx = p.getX() + 0.5 - cam.getCameraPos().x;
+                double dy = p.getY() + 0.5 - cam.getCameraPos().y;
+                double dz = p.getZ() + 0.5 - cam.getCameraPos().z;
+                if (dx*dx + dy*dy + dz*dz > 256*256) continue;
+                matrices.push();
+                matrices.translate(p.getX() + 0.5, p.getY() + 0.5, p.getZ() + 0.5);
+                matrices.scale(s, s, s);
+                matrices.translate(-0.5, -0.5, -0.5);
+                var bs = mc.world.getBlockState(p);
+                var model = mc.getBlockRenderer().getBlockModel(bs);
+                mc.getBlockRenderer().renderBlock(bs, p, mc.world, mc.gameRenderer.getLightmapTextureManager(),
+                        net.minecraft.client.render.model.BlockModelPart, matrices, pose, net.minecraft.client.render.RenderLayer.getEntitySolid(bs.getMaterial()),
+                        mc.world.getChunkManager().getChunk(p).getLightmapTextureCoords(mc.world.getLightmapTextureManager(), p.getX(), p.getZ()),
+                        net.minecraft.util.math.BlockPos.ORIGIN, model, bs, mc.world, mc.getBlockRenderer().getBlockLodModel(bs), true);
+                matrices.pop();
+            }
+        }
+        // Hit-Shake: kurzer Puls-Rand beim Treffer
+        if (config.visuals.hitShake && hitPulse > 0) {
+            int a = (int)(hitPulse * 90);
+            int col = (a << 24) | 0xFF2222;
+            ctx.fill(0, 0, width, 3, col); ctx.fill(0, height - 3, width, height, col);
+            ctx.fill(0, 0, 3, height, col); ctx.fill(width - 3, 0, width, height, col);
+            hitPulse--;
+        }
+    }
+    private int hitPulse = 0;
+    public void onHit() { if (config.visuals.hitShake) hitPulse = 8; }
+
+    // ---------- Config ----------
+    public void loadConfig() {
+        try { if (configFile.exists()) config = gson.fromJson(Files.readString(configFile.toPath()), Config.class); }
+        catch (Exception e) { config = new Config(); }
+        if (config.colors == null) config.colors = new Config.Colors();
+        if (config.sus == null) config.sus = new Config.Sus();
+        if (config.esp == null) config.esp = new Config.Esp();
+        if (config.visuals == null) config.visuals = new Config.Visuals();
+    }
+    public void saveConfig() {
+        try { configFile.getParentFile().mkdirs(); Files.writeString(configFile.toPath(), gson.toJson(config)); }
+        catch (Exception ignored) {}
+    }
+
+    public static class Config {
+        public Colors colors = new Colors();
+        public Sus sus = new Sus();
+        public Esp esp = new Esp();
+        public Visuals visuals = new Visuals();
+        public static class Colors {
+            public int player = 0xFF3B82F6, entity = 0xFFF59E0B, block = 0xFF22C55E, sus = 0xFFEF4444;
+        }
+        public static class Esp {
+            public int lineWidth = 1;
+            public boolean lines = true, boxes = true, names = true, distance = true, healthBar = true, corners = true;
+            public String animation = "pulse"; // pulse | rainbow | fade | off
+        }
+        public static class Sus {
+            public int scanInterval = 40;      // Ticks zwischen Scans
+            public int radiusChunks = 8;       // nur geladene Chunks
+            public int minScore = 3;           // ab hier als sus anzeigen
+            public boolean fakeHash = true;     // gleiche Anordnung mehrfach -> fake
+            public boolean fakeRotate = true;   // rotierte/gespiegelte Anordnung -> fake
+            public boolean fakeDistance = true; // 50-Block-Regel
+            public int fakeDistanceBlocks = 50;
+            public boolean fakeStack = true;    // Fake direkt über echter Basis -> beide zeigen, nur echt zählt
+            public boolean fakeHopper = true;    // Hopper-Richtung: einzelner Hopper ohne Ziel -> fake
+            public boolean fakeTime = true;      // Zeit-Verdacht: Chunk taucht auf und verschwindet -> "FLÜCHTIG"
+            // Stimmungs-Check (isoliert stehen) entfernt auf Wunsch — war zu unzuverlässig
+            public int activityRadius = 8;      // Spieler in dieser Nähe zählt als Aktivität
+            public boolean overlay = true;      // Chunk-Overlay zeichnen
+            public boolean baseAlert = true;    // neuer Sus-Chunk -> Chat + Sound
+        }
+        public static class Visuals {
+            public boolean slowSwing = true;    // Slow-Swing-Animation
+            public boolean swingAnim = true;     // Abbaue-Animation (Schwingung beim Abbau)
+            public boolean freeLook = true;      // Free-Look durch Blöcke
+            public float slowSwingSpeed = 0.35f; // Slow-Swing-Geschwindigkeit
+            public boolean glow = true;          // Glow/Chams: gefüllte, halbtransparente Silhouette durch Wänden
+            public boolean smoothTracers = true; // gebogene Tracer-Linien statt gerader Linie
+            public boolean depthFade = true;      // ESP verblasset mit Entfernung (Tiefen-Fade)
+            public boolean crosshair = true;      // eigener animierter Fadenkreuz-Crosshair
+            public boolean hitShake = true;       // Screen-Puls beim Treffer
+            public boolean outline = true;        // Outline-Boxen: doppelter Umriss, zweiter schwächer
+            public boolean pillLabels = true;     // Pill-Hintergrund hinter ESP-Namen
+            public boolean watermark = true;      // animiertes Watermark oben mittig
+            public boolean pulseOverlay = true;   // Sus-Chunk-Overlay pulsiert
+            public int theme = 0;                // Theme-Index (Akzentfarbe)
+            public boolean shrink3d = true;      // abgebaute Blöcke schrumpfen 3D zur Mitte
+            public int shrinkTicks = 12;         // Dauer der Shrink-Animation in Ticks
+        }
+        // Theme-Akzente: 0 = Blau, 1 = Violett, 2 = Cyan, 3 = Grün, 4 = Orange
+        public static final int[] THEMES = {0xFF3B82F6, 0xFF8B5CF6, 0xFF06B6D4, 0xFF22C55E, 0xFFF97316};
+        public int themeColor() { return THEMES[config.visuals.theme % THEMES.length]; }
+    }
+
+    // ---------- Modul-Basis ----------
+    public abstract static class Module {
+        public final String name; public boolean enabled = true; public boolean hud = true;
+        protected Module(String name) { this.name = name; }
+        public abstract void render(DrawContext ctx, int tick);
+        protected int animColor(int base, int tick) {
+            String a = config.esp.animation;
+            if (a.equals("off")) return base;
+            if (a.equals("pulse")) { float t = (float)(Math.sin(tick * 0.1) + 1) / 2; return blend(base, 0xFFFFFFFF, t * 0.5f); }
+            if (a.equals("fade"))  { float t = (float)(Math.sin(tick * 0.05) + 1) / 2; return blend(base, 0x000000, t * 0.4f); }
+            if (a.equals("rainbow")) { float h = (tick % 360) / 360f; return java.awt.Color.HSBtoRGB(h, 0.8f, 1f) | 0xFF000000; }
+            return base;
+        }
+        protected int blend(int a, int b, float t) {
+            int ar=(a>>16)&255, ag=(a>>8)&255, ab=a&255, br=(b>>16)&255, bg=(b>>8)&255, bb=b&255;
+            return ((int)(ar+(br-ar)*t)<<16) | ((int)(ag+(bg-ag)*t)<<8) | (int)(ab+(bb-ab)*t);
+        }
+        protected void line(DrawContext ctx, int x1, int y1, int x2, int y2, int color) {
+            ctx.line(x1, y1, x2, y2, color, config.esp.lineWidth);
+        }
+        // Eckakzente: nur 2px-Ecken, sieht schärfer aus als volle Box
+        protected void corners(DrawContext ctx, BlockPos p, double w, double h, double d, int color) {
+            var cam = mc.gameRenderer.getCamera();
+            double[][] pts = new double[8][2];
+            int i = 0;
+            for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) for (int dz = 0; dz <= 1; dz++) {
+                var v = cam.getWorldToScreen().apply(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
+                pts[i][0] = v.x; pts[i][1] = v.y; i++;
+            }
+            int[][] edges = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
+            for (int[] e : edges) {
+                int x1=(int)pts[e[0]][0], y1=(int)pts[e[0]][1], x2=(int)pts[e[1]][0], y2=(int)pts[e[1]][1];
+                // nur die ersten 3px jeder Kante zeichnen -> Eck-Look
+                int dx = x2-x1, dy = y2-y1; int len = Math.max(1, Math.max(Math.abs(dx), Math.abs(dy)));
+                int cut = Math.min(len, 3);
+                line(ctx, x1, y1, x1 + dx*cut/len, y1 + dy*cut/len, color);
+                line(ctx, x2, y2, x2 - dx*cut/len, y2 - dy*cut/len, color);
+            }
+        }
+        protected void box(DrawContext ctx, BlockPos p, double w, double h, double d, int color) {
+            if (config.esp.corners) { corners(ctx, p, w, h, d, color); return; }
+            var cam = mc.gameRenderer.getCamera();
+            double[] c = new double[16]; int i = 0;
+            for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) for (int dz = 0; dz <= 1; dz++) {
+                var v = cam.getWorldToScreen().apply(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
+                c[i++] = v.x; c[i++] = v.y;
+            }
+            int[][] edges = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
+            for (int[] e : edges) line(ctx, (int)c[e[0]*2], (int)c[e[0]*2+1], (int)c[e[1]*2], (int)c[e[1]*2+1], color);
+        }
+        // Outline-Box: doppelter Umriss, zweiter leicht größer und schwächer
+        protected void outlineBox(DrawContext ctx, BlockPos p, double w, double h, double d, int color) {
+            if (!config.visuals.outline) return;
+            var cam = mc.gameRenderer.getCamera();
+            double[][] pts = new double[8][2];
+            int i = 0;
+            for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) for (int dz = 0; dz <= 1; dz++) {
+                var v = cam.getWorldToScreen().apply(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()+dz*d));
+                pts[i][0] = v.x; pts[i][1] = v.y; i++;
+            }
+            int[][] edges = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
+            for (int[] e : edges) {
+                int x1=(int)pts[e[0]][0], y1=(int)pts[e[0]][1], x2=(int)pts[e[1]][0], y2=(int)pts[e[1]][1];
+                line(ctx, x1, y1, x2, y2, color);
+                int mx = (x1+x2)/2, my = (y1+y2)/2;
+                int dx = x2-x1, dy = y2-y1;
+                line(ctx, x1-1, y1-1, x2-1, y2-1, (color & 0xFFFFFF) | 0x40000000);
+                line(ctx, x1+1, y1+1, x2+1, y2+1, (color & 0xFFFFFF) | 0x40000000);
+            }
+        }
+        protected void label(DrawContext ctx, String text, int x, int y, int color) {
+            if (config.visuals.pillLabels) {
+                int w = ctx.getTextRenderer().getWidth(text);
+                ctx.fill(x - 2, y - 1, x + w + 2, y + 9, 0x70000000);
+            }
+            ctx.getTextRenderer().drawWithShadow(text, x, y, color);
+        }
+        protected Vec3d screenOf(Vec3d pos) { return mc.gameRenderer.getCamera().getWorldToScreen().apply(pos); }
+        // Tiefen-Fade: Alpha sinkt mit der Entfernung, damit nahes ESP dominant wirkt
+        protected int depthFade(int color, double dist) {
+            if (!config.visuals.depthFade) return color;
+            float t = (float)Math.max(0.15, 1 - dist / 96.0);
+            return (color & 0xFFFFFF) | ((int)(t * 255) << 24);
+        }
+        // Gebogene Tracer-Linie (Bézier mit seitlich versetztem Kontrollpunkt)
+        protected void curveLine(DrawContext ctx, int x1, int y1, int x2, int y2, int color) {
+            if (!config.visuals.smoothTracers) { line(ctx, x1, y1, x2, y2, color); return; }
+            int mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+            int dx = x2 - x1, dy = y2 - y1;
+            int len = Math.max(1, (int)Math.sqrt(dx * dx + dy * dy));
+            int cx = mx - dy * 18 / len, cy = my + dx * 18 / len; // Kontrollpunkt seitlich
+            int px = x1, py = y1;
+            for (int i = 1; i <= 16; i++) {
+                float t = i / 16f, u = 1 - t;
+                int nx = (int)(u*u*x1 + 2*u*t*cx + t*t*x2);
+                int ny = (int)(u*u*y1 + 2*u*t*cy + t*t*y2);
+                line(ctx, px, py, nx, ny, color);
+                px = nx; py = ny;
+            }
+        }
+        // Glow/Chams: gefüllte, halbtransparente Silhouette des Ziel-Quaders
+        protected void glowFill(DrawContext ctx, BlockPos p, double w, double h, double d, int color) {
+            var cam = mc.gameRenderer.getCamera();
+            int[] xs = new int[4], ys = new int[4];
+            int i = 0;
+            for (int dx = 0; dx <= 1; dx++) for (int dy = 0; dy <= 1; dy++) {
+                var v = cam.getWorldToScreen().apply(new Vec3d(p.getX()+dx*w, p.getY()+dy*h, p.getZ()));
+                xs[i] = (int)v.x; ys[i] = (int)v.y; i++;
+            }
+            int minX = Math.min(xs[0], Math.min(xs[1], Math.min(xs[2], xs[3])));
+            int maxX = Math.max(xs[0], Math.max(xs[1], Math.max(xs[2], xs[3])));
+            int minY = Math.min(ys[0], Math.min(ys[1], Math.min(ys[2], ys[3])));
+            int maxY = Math.max(ys[0], Math.max(ys[1], Math.max(ys[2], ys[3])));
+            int fill = (color & 0xFFFFFF) | 0x50000000; // halbtransparent
+            ctx.fill(minX, minY, maxX + 1, maxY + 1, fill);
+        }
+    }
+
+    // ---------- Player ESP ----------
+    public class PlayerEsp extends Module {
+        public PlayerEsp() { super("Player ESP"); }
+        public void render(DrawContext ctx, int tick) {
+            int color = animColor(config.colors.player, tick);
+            for (Entity e : mc.world.getEntities()) {
+                if (!(e instanceof PlayerEntity p) || p == mc.player) continue;
+                var pos = e.getLerpedPos(mc.getTickDelta());
+                var top = screenOf(pos.add(0, e.getHeight() + 0.3, 0));
+                double dist = mc.player.distanceTo(e);
+                int col = depthFade(color, dist);
+                if (config.visuals.glow) glowFill(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col);
+                if (config.esp.boxes) { box(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col); outlineBox(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.6, e.getHeight(), 0.6, col); }
+                if (config.esp.lines) {
+                    var ps = screenOf(mc.player.getLerpedPos(mc.getTickDelta()).add(0, 1.4, 0));
+                    curveLine(ctx, (int)ps.x, (int)ps.y, (int)top.x, (int)top.y, col);
+                }
+                if (config.esp.names) label(ctx, p.getName().getString(), (int)top.x - 10, (int)top.y - 10, col);
+                if (config.esp.distance) label(ctx, String.format("%.0fm", dist), (int)top.x - 8, (int)top.y, col);
+                if (config.esp.healthBar && p.getHealth() < p.getMaxHealth()) {
+                    float frac = p.getHealth() / p.getMaxHealth();
+                    int bx = (int)top.x + 4, by = (int)top.y - 8;
+                    ctx.fill(bx, by, bx + 2, by + 12, 0x80000000);
+                    ctx.fill(bx, by + (int)(12 * (1 - frac)), bx + 2, by + 12, blend(0xFF0000, 0xFF22C55E, frac));
+                }
+            }
+        }
+    }
+
+    // ---------- Entity ESP ----------
+    public class EntityEsp extends Module {
+        public EntityEsp() { super("Entity ESP"); }
+        public void render(DrawContext ctx, int tick) {
+            int color = animColor(config.colors.entity, tick);
+            for (Entity e : mc.world.getEntities()) {
+                if (e instanceof PlayerEntity || e.isPlayer() || e == mc.player) continue;
+                if (!e.isAlive() || e.distanceTo(mc.player) > 64) continue;
+                var pos = e.getLerpedPos(mc.getTickDelta());
+                var top = screenOf(pos.add(0, e.getHeight() + 0.2, 0));
+                double dist = mc.player.distanceTo(e);
+                int col = depthFade(color, dist);
+                if (config.visuals.glow) glowFill(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.7, e.getHeight(), 0.7, col);
+                if (config.esp.boxes) { box(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.7, e.getHeight(), 0.7, col); outlineBox(ctx, new BlockPos((int)pos.x, (int)pos.y, (int)pos.z), 0.7, e.getHeight(), 0.7, col); }
+                if (config.esp.names) label(ctx, e.getType().getName().getString(), (int)top.x - 12, (int)top.y - 10, col);
+                if (config.esp.distance) label(ctx, String.format("%.0fm", dist), (int)top.x - 8, (int)top.y, col);
+            }
+        }
+    }
+
+    // ---------- Block ESP (Lager-Signatur, respektiert Fake-Filter) ----------
+    public class BlockEsp extends Module {
+        public BlockEsp() { super("Block ESP"); }
+        public void render(DrawContext ctx, int tick) {
+            int color = animColor(config.colors.block, tick);
+            BlockPos center = mc.player.getBlockPos();
+            for (BlockPos p : BlockPos.iterate(center.add(-32, -16, -32), center.add(32, 16, 32))) {
+                var st = mc.world.getBlockState(p);
+                if (!SusChunkFinder.STORAGE.contains(st.getBlock()) && !SusChunkFinder.REDSTONE.contains(st.getBlock())) continue;
+                if (susChunk.isFakeAt(p)) continue; // Fake-Basen bleiben unsichtbar
+                var sc = screenOf(p.toCenterPos());
+                if (config.esp.boxes) box(ctx, p, 1, 1, 1, color);
+                if (config.esp.lines && config.esp.distance) {
+                    var ps = screenOf(mc.player.getPos());
+                    line(ctx, (int)ps.x, (int)ps.y, (int)sc.x, (int)sc.y, color);
+                }
+            }
+        }
+    }
+
+    // ---------- Sus Chunk Finder (Kernstück) ----------
+    public class SusChunkFinder extends Module {
+        public static final Set<net.minecraft.block.Block> STORAGE = Set.of(
+                net.minecraft.block.Blocks.CHEST, net.minecraft.block.Blocks.BARREL,
+                net.minecraft.block.Blocks.HOPPER, net.minecraft.block.Blocks.DISPENSER,
+                net.minecraft.block.Blocks.DROPPER, net.minecraft.block.Blocks.SHULKER_BOX,
+                net.minecraft.block.Blocks.FURNACE, net.minecraft.block.Blocks.BLAST_FURNACE,
+                net.minecraft.block.Blocks.SMOKER);
+        public static final Set<net.minecraft.block.Block> REDSTONE = Set.of(
+                net.minecraft.block.Blocks.OBSERVER, net.minecraft.block.Blocks.PISTON,
+                net.minecraft.block.Blocks.STICKY_PISTON, net.minecraft.block.Blocks.REDSTONE_LAMP,
+                net.minecraft.block.Blocks.COMPARATOR, net.minecraft.block.Blocks.REPEATER,
+                net.minecraft.block.Blocks.TARGET, net.minecraft.block.Blocks.TRIPWIRE_HOOK,
+                net.minecraft.block.Blocks.REDSTONE_BLOCK);
+        public static final Set<net.minecraft.block.Block> DECOR = Set.of(
+                net.minecraft.block.Blocks.ARMOR_STAND, net.minecraft.block.Blocks.ITEM_FRAME,
+                net.minecraft.block.Blocks.LECTERN, net.minecraft.block.Blocks.BELL);
+
+        public static class Sus {
+            public ChunkPos chunk; public int score; public int blocks; public String hash; public boolean fake; public boolean doubled;
+            public boolean isolated;   // Stimmungs-Check: isoliert stehen
+            public boolean hopperBad;  // Hopper-Richtung: einzelner Hopper ohne Ziel
+            public boolean fleeting;   // Zeit-Verdacht: taucht auf und verschwindet
+        }
+        private final List<Sus> results = new ArrayList<>();
+        private final Map<String, Integer> hashCount = new HashMap<>();
+        private final Map<String, Integer> rotCount = new HashMap<>();
+        private final Map<BlockPos, Long> activity = new HashMap<>();      // pos -> tick der Aktivität
+        private final Map<BlockPos, Long> lightUpdates = new HashMap<>();  // pos -> tick des Licht-Updates
+        private final Map<ChunkPos, Long> chunkSeen = new HashMap<>();    // chunk -> tick des ersten Sehens
+        private final Map<ChunkPos, Long> chunkGone = new HashMap<>();   // chunk -> tick des letzten Sehens
+        private final Set<ChunkPos> alerted = new HashSet<>();            // bereits gemeldete Chunks
+        private int timer;
+
+        public SusChunkFinder() { super("Sus Chunk Finder"); }
+
+        public void tick() {
+            if (mc.world == null || mc.player == null) return;
+            if (++timer < config.sus.scanInterval) return;
+            timer = 0;
+            scan();
+        }
+
+        private void scan() {
+            results.clear();
+            long now = mc.world.getTime();
+            // Player-Activity: Positionen aller Spieler merken
+            for (var e : mc.world.getEntities()) {
+                if (!(e instanceof PlayerEntity p) || p == mc.player) continue;
+                activity.put(p.getBlockPos(), now);
+            }
+            // Licht-/Block-Updates: helle Blöcke im Umkreis als Aktivität werten
+            for (BlockPos p : BlockPos.iterate(mc.player.getBlockPos().add(-48, -24, -48), mc.player.getBlockPos().add(48, 24, 48))) {
+                var st = mc.world.getBlockState(p);
+                if (st.isLit() || st.get(net.minecraft.state.properties.BlockStateProperties.LIT)) lightUpdates.put(p, now);
+            }
+            hashCount.clear(); rotCount.clear();
+            ChunkPos pc = new ChunkPos(mc.player.getBlockPos());
+            int r = config.sus.radiusChunks;
+            for (int cx = pc.x - r; cx <= pc.x + r; cx++) for (int cz = pc.z - r; cz <= pc.z + r; cz++) {
+                WorldChunk ch = mc.world.getChunk(cx, cz);
+                if (ch == null || !ch.isLoaded()) continue; // nur geladene Chunks
+                int score = 0, blocks = 0;
+                StringBuilder sig = new StringBuilder();
+                for (BlockPos p : BlockPos.iterate(new BlockPos(cx*16, -64, cz*16), new BlockPos(cx*16+15, 320, cz*16+15))) {
+                    var b = mc.world.getBlockState(p).getBlock();
+                    if (STORAGE.contains(b)) { score += 3; blocks++; sig.append('C'); }
+                    else if (REDSTONE.contains(b)) { score += 2; blocks++; sig.append('R'); }
+                    else if (DECOR.contains(b)) { score += 1; blocks++; sig.append('D'); }
+                    if (blocks > 200) break;
+                }
+                // Anticheat-Fallback: Aktivität + Licht-Updates im Chunk
+                score += activityInChunk(cx, cz);
+                if (score < config.sus.minScore) continue;
+                Sus s = new Sus();
+                s.chunk = new ChunkPos(cx, cz); s.score = score; s.blocks = blocks;
+                s.hash = hash(sig.toString());
+                s.fake = isFake(s, cx, cz);
+                hashCount.merge(s.hash, 1, Integer::sum);
+                rotCount.merge(rotated(s.hash), 1, Integer::sum);
+                results.add(s);
+                // Zeit-Verdacht: Chunk merken
+                chunkSeen.put(s.chunk, now);
+                chunkGone.put(s.chunk, now);
+            }
+            // Nachtrag: gleiche Hashes -> fake
+            for (Sus s : results) {
+                if (config.sus.fakeHash && hashCount.getOrDefault(s.hash, 0) > 1) s.fake = true;
+                if (config.sus.fakeRotate && rotCount.getOrDefault(rotated(s.hash), 0) > 1) s.fake = true;
+            }
+            // Doppelbasis-Regel: Fake direkt über echter Basis -> beide zeigen, nur die echte zählt
+            if (config.sus.fakeStack) for (Sus s : results) if (!s.fake) for (Sus o : results) {
+                if (o.fake && o.chunk.x == s.chunk.x && o.chunk.z == s.chunk.z) { o.fake = false; s.doubled = true; break; }
+            }
+            // Hopper-Richtung: einzelner Hopper ohne Ziel -> fake
+            if (config.sus.fakeHopper) for (Sus s : results) {
+                if (s.fake) continue;
+                s.hopperBad = hasBadHopper(s);
+                if (s.hopperBad) s.fake = true;
+            }
+            // Zeit-Verdacht: Chunk taucht auf und verschwindet -> "FLÜCHTIG"
+            if (config.sus.fakeTime) for (Sus s : results) {
+                if (s.fake) continue;
+                Long seen = chunkSeen.get(s.chunk);
+                Long gone = chunkGone.get(s.chunk);
+                if (seen != null && gone != null && gone - seen < 200) { s.fleeting = true; }
+            }
+            // Base-Alert: neuer, nicht-faker Sus-Chunk -> Chat + Sound
+            if (config.sus.baseAlert) for (Sus s : results) {
+                if (s.fake || alerted.contains(s.chunk)) continue;
+                alerted.add(s.chunk);
+                mc.player.sendMessage(net.minecraft.text.Text.literal(
+                        "§c[NOKEPP] §7Sus Chunk §f" + s.chunk.x + " §f| §f" + s.chunk.z + " §8(Score " + s.score + ", " + s.blocks + " Blöcke)"), false);
+                mc.world.playSound(mc.player, new BlockPos(s.chunk.x*16+8, 64, s.chunk.z*16+8),
+                        PositionedSoundInstance.master(SoundEvents.BLOCK_NOTE_BLOCK_PLING, 1.4f), 0.6f);
+            }
+        }
+
+        private int activityInChunk(int cx, int cz) {
+            int n = 0; long now = mc.world.getTime();
+            for (var e : activity.entrySet()) {
+                BlockPos p = e.getKey();
+                if (p.getX() >> 4 == cx && p.getZ() >> 4 == cz && now - e.getValue() < 200) n += 2;
+            }
+            return n;
+        }
+
+        // Fake-Base-Logik
+        private boolean isFake(Sus s, int cx, int cz) {
+            // 50-Block-Regel: weit weg + Kisten/Hopper per Block-Update ohne Spieler in Nähe
+            if (config.sus.fakeDistance) {
+                BlockPos c = new BlockPos(cx*16+8, 64, cz*16+8);
+                if (mc.player.getBlockPos().getSquaredDistance(c) > config.sus.fakeDistanceBlocks * config.sus.fakeDistanceBlocks) {
+                    boolean playerNear = false;
+                    for (PlayerEntity p : mc.world.getPlayers())
+                        if (p.getBlockPos().getSquaredDistance(c) < config.sus.activityRadius * config.sus.activityRadius) playerNear = true;
+                    if (!playerNear && hasFreshUpdates(c)) return true;
+                }
+            }
+            return false;
+        }
+        private boolean hasFreshUpdates(BlockPos c) {
+            long now = mc.world.getTime();
+            for (var e : activity.entrySet())
+                if (e.getKey().getSquaredDistance(c) < 4096 && now - e.getValue() < 100) return true;
+            return false;
+        }
+        // Hopper-Richtung: echte Lager haben Hopper-Ketten, die in eine Truhe laufen. Fakes haben einzelne Hopper ohne Ziel.
+        private boolean hasBadHopper(Sus s) {
+            int hoppers = 0, chests = 0;
+            for (BlockPos p : BlockPos.iterate(new BlockPos(s.chunk.x*16, -64, s.chunk.z*16), new BlockPos(s.chunk.x*16+15, 320, s.chunk.z*16+15))) {
+                var b = mc.world.getBlockState(p).getBlock();
+                if (b == net.minecraft.block.Blocks.HOPPER) hoppers++;
+                if (b == net.minecraft.block.Blocks.CHEST) chests++;
+            }
+            return hoppers > 0 && chests == 0;
+        }
+        public boolean isFakeAt(BlockPos p) {
+            for (Sus s : results) if (s.fake && p.getX() >> 4 == s.chunk.x && p.getZ() >> 4 == s.chunk.z) return true;
+            return false;
+        }
+        private String hash(String s) { return Integer.toHexString(s.hashCode()); }
+        private String rotated(String s) {
+            // Rotations-Normalisierung: Sortierung + Spiegeln
+            char[] a = s.toCharArray(); Arrays.sort(a);
+            String r1 = new String(a);
+            char[] b = new String(a).reverse().toCharArray();
+            return r1 + "|" + new String(b);
+        }
+
+        public void render(DrawContext ctx, int tick) {
+            for (Sus s : results) {
+                if (s.fake) continue; // Fakes: kein Sus-Chunk, kein ESP, nichts
+                // Score-Färbung: grün (niedrig) -> rot (hoch)
+                int color = animColor(scoreColor(s.score), tick);
+                BlockPos c = new BlockPos(s.chunk.x * 16 + 8, 64, s.chunk.z * 16 + 8);
+                var screen = screenOf(c.toCenterPos());
+                if (config.sus.overlay) {
+                    // Heatmap-Look: halbtransparente Füllung + Eckakzente, Intensität nach Score
+                    int alpha = 40 + scoreColor(s.score) % 60;
+                    if (config.visuals.pulseOverlay) alpha += (int)((Math.sin(tick * 0.08) + 1) * 25); // Pulsieren
+                    int fill = (color & 0xFFFFFF) | (Math.min(120, alpha) << 24);
+                    var cam = mc.gameRenderer.getCamera();
+                    var v1 = cam.getWorldToScreen().apply(new Vec3d(s.chunk.x*16, 68, s.chunk.z*16));
+                    var v2 = cam.getWorldToScreen().apply(new Vec3d(s.chunk.x*16+16, 68, s.chunk.z*16+16));
+                    ctx.fill((int)v1.x, (int)v1.y, (int)v2.x, (int)v2.y, fill);
+                    box(ctx, new BlockPos(s.chunk.x*16, 60, s.chunk.z*16), 16, 8, 16, color);
+                }
+                if (config.esp.lines) {
+                    var ps = screenOf(mc.player.getPos());
+                    line(ctx, (int)ps.x, (int)ps.y, (int)screen.x, (int)screen.y, color);
+                }
+                String tag = s.doubled ? "DOPP " : (s.fleeting ? "FLÜCHTIG " : "SUS ");
+                label(ctx, tag + s.score + " (" + s.blocks + ")", (int)screen.x - 14, (int)screen.y - 12, color);
+            }
+        }
+        private int scoreColor(int score) {
+            int t = Math.min(1, score / 12f);
+            return blend(0xFF22C55E, config.colors.sus, t);
+        }
+    }
+
+    // ---------- ClickGui (Rechts-Shift) ----------
+    public class ClickGui extends Screen {
+        private static class Panel { Module m; int x, y; boolean drag, open; int ox, oy; }
+        private final List<Panel> panels = new ArrayList<>();
+        private static final String[] ANIMS = {"pulse", "rainbow", "fade", "off"};
+        public ClickGui() { super(NAME + " Menü"); int x = 20;
+            for (Module m : modules) { Panel p = new Panel(); p.m = m; p.x = x; p.y = 20; panels.add(p); x += 130; } }
+        protected void init() { super.init(); }
+        public void render(DrawContext ctx, int mx, int my, float dt) {
+            ctx.fill(0, 0, width, height, 0x90000000);
+            for (Panel p : panels) {
+                int h = p.open ? 150 : 24;
+                ctx.fill(p.x, p.y, p.x + 120, p.y + h, 0xDD101018);
+                ctx.fill(p.x, p.y, p.x + 120, p.y + 3, p.m.enabled ? 0xFF22C55E : 0xFFEF4444);
+                ctx.getTextRenderer().drawWithShadow(p.m.name, p.x + 4, p.y + 5, 0xFFFFFF);
+                ctx.getTextRenderer().drawWithShadow(p.m.enabled ? "AN" : "AUS", p.x + 4, p.y + 14, p.m.enabled ? 0xFF22C55E : 0xFFEF4444);
+                if (p.open) {
+                    int y = p.y + 26;
+                    ctx.getTextRenderer().drawWithShadow("Animation: " + config.esp.animation, p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.getTextRenderer().drawWithShadow("Linien: " + on(config.esp.lines), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.getTextRenderer().drawWithShadow("Boxen: " + on(config.esp.boxes), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.getTextRenderer().drawWithShadow("Namen: " + on(config.esp.names), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.getTextRenderer().drawWithShadow("Distanz: " + on(config.esp.distance), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.getTextRenderer().drawWithShadow("Outline: " + on(config.visuals.outline), p.x + 4, y, 0xCCCCCC); y += 11;
+                    ctx.getTextRenderer().drawWithShadow("Theme: " + (config.visuals.theme + 1) + "/" + THEMES.length, p.x + 4, y, 0xCCCCCC); y += 11;
+                    if (p.m == susChunk) {
+                        ctx.getTextRenderer().drawWithShadow("Radius: " + config.sus.radiusChunks + " Chunks", p.x + 4, y, 0xCCCCCC); y += 11;
+                        ctx.getTextRenderer().drawWithShadow("Min-Score: " + config.sus.minScore, p.x + 4, y, 0xCCCCCC); y += 11;
+                        ctx.getTextRenderer().drawWithShadow("Base-Alert: " + on(config.sus.baseAlert), p.x + 4, y, 0xCCCCCC); y += 11;
+                        ctx.getTextRenderer().drawWithShadow("Fake-Regeln: " + (config.sus.fakeHash?"H ":") + (config.sus.fakeRotate?"R ":") + (config.sus.fakeDistance?"D ":") + (config.sus.fakeStack?"S ":") + (config.sus.fakeIsolated?"I ":") + (config.sus.fakeHopper?"K ":") + (config.sus.fakeTime?"Z":""), p.x + 4, y, 0xCCCCCC);
+                    }
+                }
+            }
+            ctx.getTextRenderer().drawWithShadow("Klick: aufklappen | Rechtsklick: an/aus | Ziehen: verschieben | ESC: schließen", 8, height - 14, 0xCCCCCC);
+        }
+        private String on(boolean b) { return b ? "AN" : "AUS"; }
+        public boolean mouseClicked(double mx, double my, int btn) {
+            for (Panel p : panels) if (mx >= p.x && mx <= p.x + 120 && my >= p.y && my <= p.y + (p.open ? 150 : 24)) {
+                if (btn == 1) { p.m.enabled = !p.m.enabled; saveConfig(); }
+                else if (btn == 0) {
+                    // Klick auf den Header klappt auf/zu; im offenen Bereich schaltet es Optionen
+                    if (my < p.y + 24) p.open = !p.open;
+                    else {
+                        int y = p.y + 26;
+                        if (p.m == susChunk) {
+                            if (my >= y && my < y + 11) { config.sus.radiusChunks = (config.sus.radiusChunks % 16) + 1; }
+                            else if (my >= y + 11 && my < y + 22) { config.sus.minScore = (config.sus.minScore % 10) + 1; }
+                            else if (my >= y + 22 && my < y + 33) { config.sus.baseAlert = !config.sus.baseAlert; }
+                            else if (my >= y + 33 && my < y + 44) { config.sus.fakeHash = !config.sus.fakeHash; }
+                            else if (my >= y + 44 && my < y + 55) { config.sus.fakeRotate = !config.sus.fakeRotate; }
+                            else if (my >= y + 55 && my < y + 66) { config.sus.fakeDistance = !config.sus.fakeDistance; }
+                            else if (my >= y + 66 && my < y + 77) { config.sus.fakeStack = !config.sus.fakeStack; }
+                            else if (my >= y + 77 && my < y + 88) { config.sus.fakeIsolated = !config.sus.fakeIsolated; }
+                            else if (my >= y + 88 && my < y + 99) { config.sus.fakeHopper = !config.sus.fakeHopper; }
+                            else if (my >= y + 99 && my < y + 110) { config.sus.fakeTime = !config.sus.fakeTime; }
+                        } else {
+                            if (my >= y && my < y + 11) { config.esp.animation = ANIMS[(Arrays.asList(ANIMS).indexOf(config.esp.animation) + 1) % ANIMS.length]; }
+                            else if (my >= y + 11 && my < y + 22) { config.esp.lines = !config.esp.lines; }
+                            else if (my >= y + 22 && my < y + 33) { config.esp.boxes = !config.esp.boxes; }
+                            else if (my >= y + 33 && my < y + 44) { config.esp.names = !config.esp.names; }
+                            else if (my >= y + 44 && my < y + 55) { config.esp.distance = !config.esp.distance; }
+                            else if (my >= y + 55 && my < y + 66) { config.visuals.outline = !config.visuals.outline; }
+                            else if (my >= y + 66 && my < y + 77) { config.visuals.theme = (config.visuals.theme + 1) % THEMES.length; }
+                        }
+                        saveConfig();
+                    }
+                }
+                p.drag = true; p.ox = (int)mx - p.x; p.oy = (int)my - p.y; return true;
+            }
+            return super.mouseClicked(mx, my, btn);
+        }
+        public boolean mouseDragged(double mx, double my, int btn, double dx, double dy) {
+            for (Panel p : panels) if (p.drag) { p.x = (int)mx - p.ox; p.y = (int)my - p.oy; }
+            return super.mouseDragged(mx, my, btn, dx, dy);
+        }
+        public boolean mouseReleased(double mx, double my, int btn) {
+            for (Panel p : panels) p.drag = false;
+            return super.mouseReleased(mx, my, btn);
+        }
+        public void close() { saveConfig(); super.close(); }
+    }
+}
