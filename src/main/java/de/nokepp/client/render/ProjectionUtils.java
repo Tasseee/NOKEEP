@@ -23,7 +23,7 @@ public final class ProjectionUtils {
         float delta = mc.getRenderTickCounter().getTickProgress(false);
         cameraPos = camera.getCameraPos();
         inverse = new Quaternionf(camera.getRotation()).conjugate();
-        float fov = mc.gameRenderer.getFov(camera, delta, true);
+        float fov = mc.options.getFov().getValue().floatValue();
         projection = new Matrix4f(mc.gameRenderer.getBasicProjectionMatrix(fov));
         width = mc.getWindow().getScaledWidth();
         height = mc.getWindow().getScaledHeight();
